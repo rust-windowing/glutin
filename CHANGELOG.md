@@ -10,6 +10,8 @@
 - Fixed building docs on docs.rs.
 - Fixed WGL's unreliable TRANSPARENT_ARB false negatives by returning None
 - Fixed potential soundness issue in EGL devices query `glutin::api::egl::device::Device::query_devices`.
+- Fixed a crash in GLX `set_swap_interval` on Mesa before 21 with the software rasterizer by
+  preferring `glXSwapIntervalMESA` when the surface is current.
 
 # Version 0.32.3
 
