@@ -97,8 +97,9 @@ impl Display {
                     GlProfile::Compatibility => wgl_extra::CONTEXT_COMPATIBILITY_PROFILE_BIT_ARB,
                 };
 
-                // Surfaceless contexts are supported with the WGL_ARB_create_context extension
-                // when using OpenGL 3.0 or greater.
+                // Surfaceless contexts are supported with the
+                // WGL_ARB_create_context extension when using
+                // OpenGL 3.0 or greater.
                 let supports_surfaceless = version >= Version::new(3, 0);
 
                 (Some(profile), Some(version), supports_surfaceless)
@@ -190,8 +191,8 @@ impl Display {
             match context_attributes.release_behavior {
                 // This is the default behavior in specification.
                 //
-                // XXX even though we check for extensions don't pass it because it could cause
-                // issues.
+                // XXX even though we check for extensions don't pass it because
+                // it could cause issues.
                 ReleaseBehavior::Flush => (),
                 ReleaseBehavior::None => {
                     attrs.push(wgl_extra::CONTEXT_RELEASE_BEHAVIOR_ARB as c_int);

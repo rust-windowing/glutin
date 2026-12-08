@@ -1,7 +1,9 @@
+use std::cell::RefCell;
 use std::error::Error;
 use std::ffi::{CStr, CString};
 use std::num::NonZeroU32;
 use std::ops::Deref;
+use std::rc::Rc;
 
 use gl::types::GLfloat;
 use raw_window_handle::HasWindowHandle;
@@ -29,7 +31,7 @@ pub mod gl {
     pub use Gles2 as Gl;
 }
 
-pub fn main(event_loop: winit::event_loop::EventLoop<()>) -> Result<(), Box<dyn Error>> {
+pub fn main(event_loop: winit::event_loop::EventLoop) -> Result<(), Box<dyn Error>> {
     // The template will match only the configurations supporting rendering
     // to windows.
     //
@@ -43,17 +45,18 @@ pub fn main(event_loop: winit::event_loop::EventLoop<()>) -> Result<(), Box<dyn 
 
     let display_builder = DisplayBuilder::new().with_window_attributes(Some(window_attributes()));
 
-    let mut app = App::new(template, display_builder);
-    event_loop.run_app(&mut app)?;
+    let exit_state = Rc::new(RefCell::new(Ok(())));
+    let app = App::new(template, display_builder, exit_state.clone());
+    event_loop.run_app(app)?;
 
-    app.exit_state
+    exit_state.replace(Ok(()))
 }
 
 impl ApplicationHandler for App {
-    fn resumed(&mut self, event_loop: &ActiveEventLoop) {
+    fn can_create_surfaces(&mut self, event_loop: &dyn ActiveEventLoop) {
         let (window, gl_config) = match &self.gl_display {
-            // We just created the event loop, so initialize the display, pick the config, and
-            // create the context.
+            // We just created the event loop, so initialize the display, pick
+            // the config, and create the context.
             GlDisplayCreationState::Builder(display_builder) => {
                 let (window, gl_config) = match display_builder.clone().build(
                     event_loop,
@@ -62,7 +65,7 @@ impl ApplicationHandler for App {
                 ) {
                     Ok((window, gl_config)) => (window.unwrap(), gl_config),
                     Err(err) => {
-                        self.exit_state = Err(err);
+                        *self.exit_state.borrow_mut() = Err(err);
                         event_loop.exit();
                         return;
                     },
@@ -70,24 +73,25 @@ impl ApplicationHandler for App {
 
                 println!("Picked a config with {} samples", gl_config.num_samples());
 
-                // Mark the display as initialized to not recreate it on resume, since the
-                // display is valid until we explicitly destroy it.
+                // Mark the display as initialized to not recreate it on resume,
+                // since the display is valid until we
+                // explicitly destroy it.
                 self.gl_display = GlDisplayCreationState::Init;
 
                 // Create gl context.
                 self.gl_context =
-                    Some(create_gl_context(&window, &gl_config).treat_as_possibly_current());
+                    Some(create_gl_context(&*window, &gl_config).treat_as_possibly_current());
 
                 (window, gl_config)
             },
             GlDisplayCreationState::Init => {
-                println!("Recreating window in `resumed`");
+                println!("Recreating window in `can_create_surfaces`");
                 // Pick the config which we already use for the context.
                 let gl_config = self.gl_context.as_ref().unwrap().config();
                 match glutin_winit::finalize_window(event_loop, window_attributes(), &gl_config) {
                     Ok(window) => (window, gl_config),
                     Err(err) => {
-                        self.exit_state = Err(err.into());
+                        *self.exit_state.borrow_mut() = Err(err.into());
                         event_loop.exit();
                         return;
                     },
@@ -101,9 +105,9 @@ impl ApplicationHandler for App {
         let gl_surface =
             unsafe { gl_config.display().create_window_surface(&gl_config, &attrs).unwrap() };
 
-        // The context needs to be current for the Renderer to set up shaders and
-        // buffers. It also performs function loading, which needs a current context on
-        // WGL.
+        // The context needs to be current for the Renderer to set up shaders
+        // and buffers. It also performs function loading, which needs a
+        // current context on WGL.
         let gl_context = self.gl_context.as_ref().unwrap();
         gl_context.make_current(&gl_surface).unwrap();
 
@@ -119,13 +123,13 @@ impl ApplicationHandler for App {
         assert!(self.state.replace(AppState { gl_surface, window }).is_none());
     }
 
-    fn suspended(&mut self, _event_loop: &ActiveEventLoop) {
-        // This event is only raised on Android, where the backing NativeWindow for a GL
-        // Surface can appear and disappear at any moment.
+    fn destroy_surfaces(&mut self, _event_loop: &dyn ActiveEventLoop) {
+        // This event is only raised on Android, where the backing NativeWindow
+        // for a GL Surface can appear and disappear at any moment.
         println!("Android window removed");
 
-        // Destroy the GL Surface and un-current the GL Context before ndk-glue releases
-        // the window back to the system.
+        // Destroy the GL Surface and un-current the GL Context before ndk-glue
+        // releases the window back to the system.
         self.state = None;
 
         // Make context not current.
@@ -136,16 +140,17 @@ impl ApplicationHandler for App {
 
     fn window_event(
         &mut self,
-        event_loop: &ActiveEventLoop,
+        event_loop: &dyn ActiveEventLoop,
         _window_id: winit::window::WindowId,
         event: WindowEvent,
     ) {
         match event {
-            WindowEvent::Resized(size) if size.width != 0 && size.height != 0 => {
-                // Some platforms like EGL require resizing GL surface to update the size
-                // Notable platforms here are Wayland and macOS, other don't require it
-                // and the function is no-op, but it's wise to resize it for portability
-                // reasons.
+            WindowEvent::SurfaceResized(size) if size.width != 0 && size.height != 0 => {
+                // Some platforms like EGL require resizing GL surface to update
+                // the size Notable platforms here are Wayland
+                // and macOS, other don't require it
+                // and the function is no-op, but it's wise to resize it for
+                // portability reasons.
                 if let Some(AppState { gl_surface, window: _ }) = self.state.as_ref() {
                     let gl_context = self.gl_context.as_ref().unwrap();
                     gl_surface.resize(
@@ -167,24 +172,7 @@ impl ApplicationHandler for App {
         }
     }
 
-    fn exiting(&mut self, _event_loop: &ActiveEventLoop) {
-        // NOTE: The handling below is only needed due to nvidia on Wayland to not crash
-        // on exit due to nvidia driver touching the Wayland display from on
-        // `exit` hook.
-        let _gl_display = self.gl_context.take().unwrap().display();
-
-        // Clear the window.
-        self.state = None;
-        #[cfg(egl_backend)]
-        #[allow(irrefutable_let_patterns)]
-        if let glutin::display::Display::Egl(display) = _gl_display {
-            unsafe {
-                display.terminate();
-            }
-        }
-    }
-
-    fn about_to_wait(&mut self, _event_loop: &ActiveEventLoop) {
+    fn about_to_wait(&mut self, _event_loop: &dyn ActiveEventLoop) {
         if let Some(AppState { gl_surface, window }) = self.state.as_ref() {
             let gl_context = self.gl_context.as_ref().unwrap();
             let renderer = self.renderer.as_ref().unwrap();
@@ -196,27 +184,27 @@ impl ApplicationHandler for App {
     }
 }
 
-fn create_gl_context(window: &Window, gl_config: &Config) -> NotCurrentContext {
+fn create_gl_context(window: &dyn Window, gl_config: &Config) -> NotCurrentContext {
     let raw_window_handle = window.window_handle().ok().map(|wh| wh.as_raw());
 
     // The context creation part.
     let context_attributes = ContextAttributesBuilder::new().build(raw_window_handle);
 
-    // Since glutin by default tries to create OpenGL core context, which may not be
-    // present we should try gles.
+    // Since glutin by default tries to create OpenGL core context, which may
+    // not be present we should try gles.
     let fallback_context_attributes = ContextAttributesBuilder::new()
         .with_context_api(ContextApi::Gles(None))
         .build(raw_window_handle);
 
-    // There are also some old devices that support neither modern OpenGL nor GLES.
-    // To support these we can try and create a 2.1 context.
+    // There are also some old devices that support neither modern OpenGL nor
+    // GLES. To support these we can try and create a 2.1 context.
     let legacy_context_attributes = ContextAttributesBuilder::new()
         .with_context_api(ContextApi::OpenGl(Some(Version::new(2, 1))))
         .build(raw_window_handle);
 
-    // Reuse the uncurrented context from a suspended() call if it exists, otherwise
-    // this is the first time resumed() is called, where the context still
-    // has to be created.
+    // Reuse the uncurrented context from a destroy_surfaces() call if it
+    // exists, otherwise this is the first time can_create_surfaces() is
+    // called, where the context still has to be created.
     let gl_display = gl_config.display();
 
     unsafe {
@@ -233,7 +221,7 @@ fn create_gl_context(window: &Window, gl_config: &Config) -> NotCurrentContext {
 }
 
 fn window_attributes() -> WindowAttributes {
-    Window::default_attributes()
+    WindowAttributes::default()
         .with_transparent(true)
         .with_title("Glutin triangle gradient example (press Escape to exit)")
 }
@@ -248,22 +236,48 @@ enum GlDisplayCreationState {
 struct App {
     template: ConfigTemplateBuilder,
     renderer: Option<Renderer>,
-    // NOTE: `AppState` carries the `Window`, thus it should be dropped after everything else.
+    // NOTE: `AppState` carries the `Window`, thus it should be dropped after
+    // everything else.
     state: Option<AppState>,
     gl_context: Option<PossiblyCurrentContext>,
     gl_display: GlDisplayCreationState,
-    exit_state: Result<(), Box<dyn Error>>,
+    exit_state: Rc<RefCell<Result<(), Box<dyn Error>>>>,
 }
 
 impl App {
-    fn new(template: ConfigTemplateBuilder, display_builder: DisplayBuilder) -> Self {
+    fn new(
+        template: ConfigTemplateBuilder,
+        display_builder: DisplayBuilder,
+        exit_state: Rc<RefCell<Result<(), Box<dyn Error>>>>,
+    ) -> Self {
         Self {
             template,
             gl_display: GlDisplayCreationState::Builder(Box::new(display_builder)),
-            exit_state: Ok(()),
+            exit_state,
             gl_context: None,
             state: None,
             renderer: None,
+        }
+    }
+}
+
+impl Drop for App {
+    fn drop(&mut self) {
+        // NOTE: The handling below is only needed due to nvidia on Wayland to
+        // not crash on exit due to nvidia driver touching the Wayland
+        // display from on `exit` hook.
+        let Some(_gl_display) = self.gl_context.take().map(|context| context.display()) else {
+            return;
+        };
+
+        // Clear the window.
+        self.state = None;
+        #[cfg(egl_backend)]
+        #[allow(irrefutable_let_patterns)]
+        if let glutin::display::Display::Egl(display) = _gl_display {
+            unsafe {
+                display.terminate();
+            }
         }
     }
 }
@@ -272,7 +286,7 @@ struct AppState {
     gl_surface: Surface<WindowSurface>,
     // NOTE: Window should be dropped after all resources created using its
     // raw-window-handle.
-    window: Window,
+    window: Box<dyn Window>,
 }
 
 // Find the config with the maximum number of samples, so our triangle will be
