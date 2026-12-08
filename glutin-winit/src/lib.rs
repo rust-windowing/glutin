@@ -187,16 +187,18 @@ fn create_display(
 /// [`Config`]: glutin::config::Config
 pub fn finalize_window(
     event_loop: &dyn ActiveEventLoop,
-    mut attributes: WindowAttributes,
-    gl_config: &Config,
+    attributes: WindowAttributes,
+    _gl_config: &Config,
 ) -> Result<Box<dyn Window>, CreateWindowError> {
     // Disable transparency if the end config doesn't support it.
     // On affected Windows GL paths, transparency can work despite the config
     // reporting otherwise.
     #[cfg(not(target_os = "windows"))]
-    if gl_config.supports_transparency() == Some(false) {
-        attributes = attributes.with_transparent(false);
-    }
+    let attributes = if _gl_config.supports_transparency() == Some(false) {
+        attributes.with_transparent(false)
+    } else {
+        attributes
+    };
 
     #[cfg(x11_platform)]
     if let Some(x11_visual) = gl_config.x11_visual() {
