@@ -210,8 +210,11 @@ pub fn finalize_window(
             .cloned()
             .unwrap_or_default()
             .with_x11_visual(x11_visual.visual_id() as _);
-        attributes = attributes.with_platform_attributes(Box::new(x11_attributes));
-    }
+
+        attributes.with_platform_attributes(Box::new(x11_attributes))
+    } else {
+        attributes
+    };
 
     event_loop.create_window(attributes)
 }
