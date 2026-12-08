@@ -201,7 +201,7 @@ pub fn finalize_window(
     };
 
     #[cfg(x11_platform)]
-    if let Some(x11_visual) = gl_config.x11_visual() {
+    if let Some(x11_visual) = _gl_config.x11_visual() {
         // Preserve the X11 attributes the user might have already set.
         let x11_attributes = attributes
             .platform
