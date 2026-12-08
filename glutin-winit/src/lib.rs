@@ -194,7 +194,7 @@ pub fn finalize_window(
     // On affected Windows GL paths, transparency can work despite the config
     // reporting otherwise.
     #[cfg(not(target_os = "windows"))]
-    let attributes = if _gl_config.supports_transparency() == Some(false) {
+    let mut attributes = if _gl_config.supports_transparency() == Some(false) {
         attributes.with_transparent(false)
     } else {
         attributes
