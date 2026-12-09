@@ -34,7 +34,7 @@ impl Display {
     ) -> Result<Box<dyn Iterator<Item = Config> + '_>> {
         let hwnd = match template.native_window {
             Some(RawWindowHandle::Win32(window_handle)) => window_handle.hwnd.get() as _,
-            _ => 0,
+            _ => std::ptr::null_mut(),
         };
         let hdc = unsafe { gdi::GetDC(hwnd) };
 
@@ -488,6 +488,10 @@ pub(crate) struct ConfigInner {
     pub(crate) pixel_format_index: i32,
     pub(crate) descriptor: Option<PIXELFORMATDESCRIPTOR>,
 }
+
+// SAFETY: HDC is a handle that can be used from any thread.
+unsafe impl Send for ConfigInner {}
+unsafe impl Sync for ConfigInner {}
 
 impl PartialEq for ConfigInner {
     fn eq(&self, other: &Self) -> bool {

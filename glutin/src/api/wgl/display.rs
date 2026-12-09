@@ -61,7 +61,7 @@ impl Display {
             .unwrap_or_else(|_| Cow::Borrowed("opengl32.dll"));
         let name = OsStr::new(dll_name.as_ref()).encode_wide().chain(Some(0)).collect::<Vec<_>>();
         let lib_opengl32 = unsafe { dll_loader::LoadLibraryW(name.as_ptr()) };
-        if lib_opengl32 == 0 {
+        if lib_opengl32.is_null() {
             return Err(ErrorKind::NotFound.into());
         }
 
@@ -226,6 +226,10 @@ pub(crate) struct DisplayInner {
 
     pub(crate) client_extensions: HashSet<&'static str>,
 }
+
+// SAFETY: HMODULE is a library handle that can be used from any thread.
+unsafe impl Send for DisplayInner {}
+unsafe impl Sync for DisplayInner {}
 
 impl fmt::Debug for DisplayInner {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
