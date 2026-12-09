@@ -10,6 +10,7 @@
 - Fixed building docs on docs.rs.
 - Fixed WGL's unreliable TRANSPARENT_ARB false negatives by returning None
 - Fixed potential soundness issue in EGL devices query `glutin::api::egl::device::Device::query_devices`.
+- Updated `windows-sys` dependency to `v0.61`.
 
 # Version 0.32.3
 
