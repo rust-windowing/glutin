@@ -31,7 +31,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     let exit_state = Rc::new(RefCell::new(Ok(())));
     let app = App::new(event_loop_proxy, exit_state.clone());
 
-    event_loop.run_app(app)?;
+    event_loop.run_app(Box::new(app))?;
 
     exit_state.replace(Ok(()))
 }
