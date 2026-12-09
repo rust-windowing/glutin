@@ -47,7 +47,7 @@ pub fn main(event_loop: winit::event_loop::EventLoop) -> Result<(), Box<dyn Erro
 
     let exit_state = Rc::new(RefCell::new(Ok(())));
     let app = App::new(template, display_builder, exit_state.clone());
-    event_loop.run_app(app)?;
+    event_loop.run_app(Box::new(app))?;
 
     exit_state.replace(Ok(()))
 }
