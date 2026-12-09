@@ -187,16 +187,21 @@ fn create_display(
 /// [`Config`]: glutin::config::Config
 pub fn finalize_window(
     event_loop: &dyn ActiveEventLoop,
-    mut attributes: WindowAttributes,
-    gl_config: &Config,
+    attributes: WindowAttributes,
+    _gl_config: &Config,
 ) -> Result<Box<dyn Window>, CreateWindowError> {
     // Disable transparency if the end config doesn't support it.
-    if gl_config.supports_transparency() == Some(false) {
-        attributes = attributes.with_transparent(false);
-    }
+    // On affected Windows GL paths, transparency can work despite the config
+    // reporting otherwise.
+    #[cfg(not(target_os = "windows"))]
+    let attributes = if _gl_config.supports_transparency() == Some(false) {
+        attributes.with_transparent(false)
+    } else {
+        attributes
+    };
 
     #[cfg(x11_platform)]
-    if let Some(x11_visual) = gl_config.x11_visual() {
+    let attributes = if let Some(x11_visual) = _gl_config.x11_visual() {
         // Preserve the X11 attributes the user might have already set.
         let x11_attributes = attributes
             .platform
@@ -205,8 +210,11 @@ pub fn finalize_window(
             .cloned()
             .unwrap_or_default()
             .with_x11_visual(x11_visual.visual_id() as _);
-        attributes = attributes.with_platform_attributes(Box::new(x11_attributes));
-    }
+
+        attributes.with_platform_attributes(Box::new(x11_attributes))
+    } else {
+        attributes
+    };
 
     event_loop.create_window(attributes)
 }
