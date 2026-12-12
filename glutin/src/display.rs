@@ -259,11 +259,11 @@ impl Display {
     /// Create a display from a raw display handle.
     ///
     /// The EGL display is treated as a legacy display; see
-    /// [`crate::api::egl::display::Display::from_raw`] for details. The
+    /// `crate::api::egl::display::Display::from_raw` for details. The
     /// GLX variant cannot be built from a raw handle alone, because the
     /// screen number and the Xlib error hook registrar are also required:
     /// use the platform specific constructor in that case, and this
-    /// function returns [`ErrorKind::NotSupported`] for it.
+    /// function returns [`ErrorKind::NotSupported`](crate::error::ErrorKind::NotSupported) for it.
     ///
     /// # Safety
     ///
@@ -307,8 +307,8 @@ impl Display {
             #[cfg(glx_backend)]
             RawDisplay::Glx(_) => Err(crate::error::ErrorKind::NotSupported(
                 "GLX displays cannot be built from a raw handle alone; use \
-                 crate::api::glx::display::Display::from_raw with the screen number and \
-                 error hook registrar",
+                 crate::api::glx::display::Display::from_raw with the screen number and error \
+                 hook registrar",
             )
             .into()),
             #[cfg(wgl_backend)]

@@ -517,7 +517,7 @@ impl Config {
     ///
     /// The `display` and `raw` must belong to the same Api; mixing them
     /// panics. On WGL a device context for the screen is obtained for
-    /// the pixel format index, since [`RawConfig::Wgl`] only carries the
+    /// the pixel format index, since `RawConfig::Wgl` only carries the
     /// index itself. On CGL the config is reported as not supporting
     /// transparency, since that cannot be determined from the raw
     /// handle.
