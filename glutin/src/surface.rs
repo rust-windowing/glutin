@@ -587,14 +587,7 @@ unsafe fn wgl_surface_from_raw<T: SurfaceTypeTrait>(
             };
             assert!(!hdc.is_null(), "failed to obtain an HDC for the raw WGL pbuffer");
             unsafe {
-                WglSurface::from_raw_with_ownership(
-                    display,
-                    config,
-                    raw,
-                    hdc as *const std::ffi::c_void,
-                    owns_raw,
-                    true,
-                )
+                WglSurface::from_raw_with_ownership(display, config, raw, hdc, owns_raw, true)
             }
         },
         SurfaceType::Pixmap => panic!("pixmap surfaces are not supported with WGL"),
@@ -653,7 +646,7 @@ pub enum RawSurface {
 
     /// GLXDrawable.
     #[cfg(glx_backend)]
-    Glx(u64),
+    Glx(std::os::raw::c_ulong),
 
     /// Either a `HWND` or `HPBUFFEREXT` depending on [`SurfaceType`].
     #[cfg(wgl_backend)]

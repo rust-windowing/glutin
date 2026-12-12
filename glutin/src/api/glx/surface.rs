@@ -377,7 +377,7 @@ impl<T: SurfaceTypeTrait> fmt::Debug for Surface<T> {
 
 impl<T: SurfaceTypeTrait> AsRawSurface for Surface<T> {
     fn raw_surface(&self) -> RawSurface {
-        RawSurface::Glx(self.raw as u64)
+        RawSurface::Glx(self.raw)
     }
 }
 
