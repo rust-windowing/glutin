@@ -189,6 +189,32 @@ pub struct Config {
 }
 
 impl Config {
+    /// Create a config from a raw `GLXFBConfig` handle.
+    ///
+    /// # Safety
+    ///
+    /// The `raw` handle must be a valid `GLXFBConfig` for the given
+    /// `display`. The handle must not be null.
+    pub unsafe fn from_raw(display: &Display, raw: *const std::ffi::c_void) -> Self {
+        Self { inner: Arc::new(ConfigInner { display: display.clone(), raw: GlxConfig(raw) }) }
+    }
+
+    /// Create a config from a raw `GLXFBConfig` handle without taking
+    /// ownership of it.
+    ///
+    /// `GLXFBConfig` handles are not destroyed when a config is dropped,
+    /// so this is currently identical to [`Self::from_raw`]. It exists
+    /// for symmetry with the other `from_raw` constructors.
+    ///
+    /// # Safety
+    ///
+    /// The `raw` handle must be a valid `GLXFBConfig` for the given
+    /// `display`. The handle must not be null, and it must stay valid for
+    /// the entire lifetime of the returned config.
+    pub unsafe fn from_raw_nonowning(display: &Display, raw: *const std::ffi::c_void) -> Self {
+        unsafe { Self::from_raw(display, raw) }
+    }
+
     /// # Safety
     ///
     /// The caller must ensure that the attribute could be present.

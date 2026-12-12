@@ -6,6 +6,7 @@ use std::num::NonZeroU32;
 
 use raw_window_handle::RawWindowHandle;
 
+use crate::config::Config;
 use crate::context::{PossiblyCurrentContext, PossiblyCurrentGlContext};
 use crate::display::{Display, GetGlDisplay};
 use crate::error::Result;
@@ -465,6 +466,134 @@ impl<T: SurfaceTypeTrait> AsRawSurface for Surface<T> {
 
 impl<T: SurfaceTypeTrait> Sealed for Surface<T> {}
 
+impl<T: SurfaceTypeTrait> Surface<T> {
+    /// Create a surface from a raw surface handle.
+    ///
+    /// The `display`, `config` and `raw` must all belong to the same Api;
+    /// mixing them panics. On WGL the `HDC` for the raw handle is
+    /// obtained when the surface is created and released when it is
+    /// dropped; destroying a WGL pbuffer follows the ownership rules
+    /// below.
+    ///
+    /// # Safety
+    ///
+    /// The raw handle must be a valid surface of type `T` created for
+    /// the given `display` and `config`. See the platform specific
+    /// `from_raw` constructors in [`crate::api`] for the exact
+    /// requirements of each handle, including the null sentinel of the
+    /// Api, which must not be passed.
+    ///
+    /// The returned surface takes ownership of the raw handle: dropping
+    /// it destroys the underlying surface, so the handle must not be
+    /// used (in particular, not destroyed) by the caller afterwards.
+    /// For CGL the caller must transfer a `+1` retain count.
+    pub unsafe fn from_raw(display: &Display, config: &Config, raw: RawSurface) -> Self {
+        unsafe { Self::from_raw_with_ownership(display, config, raw, true) }
+    }
+
+    /// Create a surface from a raw surface handle without taking
+    /// ownership of it.
+    ///
+    /// The `display`, `config` and `raw` must all belong to the same Api;
+    /// mixing them panics. On WGL the `HDC` for the raw handle is
+    /// obtained when the surface is created and released when it is
+    /// dropped; destroying a WGL pbuffer follows the ownership rules
+    /// below.
+    ///
+    /// # Safety
+    ///
+    /// The raw handle must be a valid surface of type `T` created for
+    /// the given `display` and `config`. See the platform specific
+    /// `from_raw_nonowning` constructors in [`crate::api`] for the exact
+    /// requirements of each handle.
+    ///
+    /// The raw handle must stay valid for the entire lifetime of the
+    /// returned surface. Unlike [`Self::from_raw`], dropping the
+    /// returned surface does not destroy the underlying surface; the
+    /// caller keeps ownership of the handle.
+    pub unsafe fn from_raw_nonowning(display: &Display, config: &Config, raw: RawSurface) -> Self {
+        unsafe { Self::from_raw_with_ownership(display, config, raw, false) }
+    }
+
+    pub(crate) unsafe fn from_raw_with_ownership(
+        display: &Display,
+        config: &Config,
+        raw: RawSurface,
+        owns_raw: bool,
+    ) -> Self {
+        match (display, config, raw) {
+            #[cfg(egl_backend)]
+            (Display::Egl(display), Config::Egl(config), RawSurface::Egl(raw)) => {
+                Self::Egl(unsafe {
+                    EglSurface::from_raw_with_ownership(display, config, raw, owns_raw)
+                })
+            },
+            #[cfg(glx_backend)]
+            (Display::Glx(display), Config::Glx(config), RawSurface::Glx(raw)) => {
+                Self::Glx(unsafe {
+                    GlxSurface::from_raw_with_ownership(display, config, raw, owns_raw)
+                })
+            },
+            #[cfg(wgl_backend)]
+            (Display::Wgl(display), Config::Wgl(config), RawSurface::Wgl(raw)) => {
+                Self::Wgl(unsafe { wgl_surface_from_raw::<T>(display, config, raw, owns_raw) })
+            },
+            #[cfg(cgl_backend)]
+            (Display::Cgl(display), Config::Cgl(config), RawSurface::Cgl(raw)) => {
+                Self::Cgl(unsafe {
+                    CglSurface::from_raw_with_ownership(display, config, raw, owns_raw)
+                })
+            },
+            _ => panic!("display, config and raw surface must use the same Api"),
+        }
+    }
+}
+
+#[cfg(wgl_backend)]
+unsafe fn wgl_surface_from_raw<T: SurfaceTypeTrait>(
+    display: &crate::api::wgl::display::Display,
+    config: &crate::api::wgl::config::Config,
+    raw: *const std::ffi::c_void,
+    owns_raw: bool,
+) -> WglSurface<T> {
+    use windows_sys::Win32::Foundation::HWND;
+    use windows_sys::Win32::Graphics::Gdi::GetDC;
+
+    // The `HDC` is obtained by this function, so it is always released
+    // when the returned surface is dropped. Ownership of the surface
+    // handle itself follows `owns_raw`.
+    match T::surface_type() {
+        SurfaceType::Window => {
+            let hdc = unsafe { GetDC(raw as HWND) };
+            assert!(!hdc.is_null(), "failed to obtain an HDC for the raw WGL surface");
+            unsafe {
+                WglSurface::from_raw_with_ownership(
+                    display,
+                    config,
+                    raw,
+                    hdc as *const std::ffi::c_void,
+                    false,
+                    true,
+                )
+            }
+        },
+        SurfaceType::Pbuffer => {
+            let extra = display
+                .inner
+                .wgl_extra
+                .expect("WGL pbuffer surfaces require the display to have WGL extensions loaded");
+            let hdc = unsafe {
+                extra.GetPbufferDCARB(raw as glutin_wgl_sys::wgl_extra::types::HPBUFFEREXT)
+            };
+            assert!(!hdc.is_null(), "failed to obtain an HDC for the raw WGL pbuffer");
+            unsafe {
+                WglSurface::from_raw_with_ownership(display, config, raw, hdc, owns_raw, true)
+            }
+        },
+        SurfaceType::Pixmap => panic!("pixmap surfaces are not supported with WGL"),
+    }
+}
+
 /// A swap interval.
 ///
 /// The default swap interval for your [`Surface`] is platform-dependent. For
@@ -517,7 +646,7 @@ pub enum RawSurface {
 
     /// GLXDrawable.
     #[cfg(glx_backend)]
-    Glx(u64),
+    Glx(std::os::raw::c_ulong),
 
     /// Either a `HWND` or `HPBUFFEREXT` depending on [`SurfaceType`].
     #[cfg(wgl_backend)]

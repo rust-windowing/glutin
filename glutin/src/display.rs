@@ -255,6 +255,77 @@ impl Display {
             DisplayApiPreference::Cgl => unsafe { Ok(Self::Cgl(CglDisplay::new(display)?)) },
         }
     }
+
+    /// Create a display from a raw display handle.
+    ///
+    /// The EGL display is treated as a legacy display; see
+    /// `crate::api::egl::display::Display::from_raw` for details. The
+    /// GLX variant cannot be built from a raw handle alone, because the
+    /// screen number and the Xlib error hook registrar are also required:
+    /// use the platform specific constructor in that case, and this
+    /// function returns [`ErrorKind::NotSupported`](crate::error::ErrorKind::NotSupported) for it.
+    ///
+    /// # Safety
+    ///
+    /// The raw handle must be a valid display handle for its Api. See the
+    /// platform specific `from_raw` constructors in [`crate::api`] for
+    /// the exact requirements of each handle.
+    ///
+    /// The returned display takes ownership of the raw handle where the
+    /// Api has an owning display connection (EGL).
+    pub unsafe fn from_raw(raw: RawDisplay) -> Result<Self> {
+        unsafe { Self::from_raw_with_ownership(raw, true) }
+    }
+
+    /// Create a display from a raw display handle without taking
+    /// ownership of it.
+    ///
+    /// See [`Self::from_raw`] for which variants are supported.
+    ///
+    /// # Safety
+    ///
+    /// The raw handle must be a valid display handle for its Api, and it
+    /// must stay valid for the entire lifetime of all objects created
+    /// with the returned display. See the platform specific
+    /// `from_raw_nonowning` constructors in [`crate::api`] for the exact
+    /// requirements of each handle.
+    ///
+    /// Unlike [`Self::from_raw`], dropping the returned display does not
+    /// terminate the underlying display connection; the caller keeps
+    /// ownership of the handle.
+    pub unsafe fn from_raw_nonowning(raw: RawDisplay) -> Result<Self> {
+        unsafe { Self::from_raw_with_ownership(raw, false) }
+    }
+
+    pub(crate) unsafe fn from_raw_with_ownership(raw: RawDisplay, owns_raw: bool) -> Result<Self> {
+        let _ = owns_raw;
+        match raw {
+            #[cfg(egl_backend)]
+            RawDisplay::Egl(raw) => {
+                Ok(Self::Egl(unsafe { EglDisplay::from_raw_with_ownership(raw, owns_raw)? }))
+            },
+            #[cfg(glx_backend)]
+            RawDisplay::Glx(_) => Err(crate::error::ErrorKind::NotSupported(
+                "GLX displays cannot be built from a raw handle alone; use \
+                 crate::api::glx::display::Display::from_raw with the screen number and error \
+                 hook registrar",
+            )
+            .into()),
+            #[cfg(wgl_backend)]
+            RawDisplay::Wgl => Ok(Self::Wgl(unsafe {
+                WglDisplay::new(
+                    RawDisplayHandle::Windows(raw_window_handle::WindowsDisplayHandle::new()),
+                    None,
+                )?
+            })),
+            #[cfg(cgl_backend)]
+            RawDisplay::Cgl => Ok(Self::Cgl(unsafe {
+                CglDisplay::new(RawDisplayHandle::AppKit(
+                    raw_window_handle::AppKitDisplayHandle::new(),
+                ))?
+            })),
+        }
+    }
 }
 
 impl GlDisplay for Display {

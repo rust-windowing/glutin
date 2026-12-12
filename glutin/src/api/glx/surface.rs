@@ -66,6 +66,7 @@ impl Display {
             display: self.clone(),
             config,
             raw: surface,
+            owns_raw: true,
             _nosendsync: PhantomData,
             _ty: PhantomData,
         })
@@ -100,6 +101,7 @@ impl Display {
             display: self.clone(),
             config,
             raw: surface,
+            owns_raw: true,
             _nosendsync: PhantomData,
             _ty: PhantomData,
         })
@@ -144,6 +146,7 @@ impl Display {
             display: self.clone(),
             config,
             raw: surface,
+            owns_raw: true,
             _nosendsync: PhantomData,
             _ty: PhantomData,
         })
@@ -155,6 +158,8 @@ pub struct Surface<T: SurfaceTypeTrait> {
     display: Display,
     config: Config,
     pub(crate) raw: GLXWindow,
+    /// Whether dropping this surface destroys the raw drawable.
+    owns_raw: bool,
     _nosendsync: PhantomData<*const std::ffi::c_void>,
     _ty: PhantomData<T>,
 }
@@ -163,6 +168,55 @@ pub struct Surface<T: SurfaceTypeTrait> {
 unsafe impl<T: SurfaceTypeTrait> Send for Surface<T> {}
 
 impl<T: SurfaceTypeTrait> Surface<T> {
+    /// Create a surface from a raw `GLXWindow` drawable.
+    ///
+    /// # Safety
+    ///
+    /// The `raw` handle must be a valid drawable of type `T` (a
+    /// `GLXWindow`, pbuffer or pixmap) that was created for the given
+    /// `display` and `config`. The handle must not be zero.
+    ///
+    /// The returned surface takes ownership of `raw`: it will be destroyed
+    /// (`glXDestroyWindow`, `glXDestroyPbuffer` or `glXDestroyPixmap`,
+    /// matching `T`) when dropped, so `raw` must not be used (in
+    /// particular, not destroyed) by the caller afterwards.
+    pub unsafe fn from_raw(display: &Display, config: &Config, raw: GLXWindow) -> Self {
+        unsafe { Self::from_raw_with_ownership(display, config, raw, true) }
+    }
+
+    /// Create a surface from a raw `GLXWindow` drawable without taking
+    /// ownership of it.
+    ///
+    /// # Safety
+    ///
+    /// The `raw` handle must be a valid drawable of type `T` that was
+    /// created for the given `display` and `config`. The handle must not
+    /// be zero, and it must stay valid for the entire lifetime of the
+    /// returned surface.
+    ///
+    /// Unlike [`Self::from_raw`], the returned surface does not own
+    /// `raw`: dropping it will not destroy the drawable. The caller keeps
+    /// ownership and remains responsible for destroying `raw`.
+    pub unsafe fn from_raw_nonowning(display: &Display, config: &Config, raw: GLXWindow) -> Self {
+        unsafe { Self::from_raw_with_ownership(display, config, raw, false) }
+    }
+
+    pub(crate) unsafe fn from_raw_with_ownership(
+        display: &Display,
+        config: &Config,
+        raw: GLXWindow,
+        owns_raw: bool,
+    ) -> Self {
+        Self {
+            display: display.clone(),
+            config: config.clone(),
+            raw,
+            owns_raw,
+            _nosendsync: PhantomData,
+            _ty: PhantomData,
+        }
+    }
+
     /// # Safety
     ///
     /// The caller must ensure that the attribute could be present.
@@ -184,6 +238,9 @@ impl<T: SurfaceTypeTrait> Surface<T> {
 
 impl<T: SurfaceTypeTrait> Drop for Surface<T> {
     fn drop(&mut self) {
+        if !self.owns_raw {
+            return;
+        }
         let _ = super::last_glx_error(|| unsafe {
             match T::surface_type() {
                 SurfaceType::Pbuffer => {
@@ -320,7 +377,7 @@ impl<T: SurfaceTypeTrait> fmt::Debug for Surface<T> {
 
 impl<T: SurfaceTypeTrait> AsRawSurface for Surface<T> {
     fn raw_surface(&self) -> RawSurface {
-        RawSurface::Glx(self.raw as u64)
+        RawSurface::Glx(self.raw)
     }
 }
 

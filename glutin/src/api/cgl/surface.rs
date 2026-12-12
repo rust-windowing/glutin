@@ -111,6 +111,82 @@ pub struct Surface<T: SurfaceTypeTrait> {
 // Impl only `Send` for Surface.
 unsafe impl<T: SurfaceTypeTrait> Send for Surface<T> {}
 
+impl<T: SurfaceTypeTrait> Surface<T> {
+    /// Create a surface from a raw `NSView` pointer.
+    ///
+    /// # Safety
+    ///
+    /// The `raw` handle must be a valid `NSView` pointer that was created
+    /// on the main thread for the given `display` and `config`. The
+    /// handle must not be null.
+    ///
+    /// The returned surface takes ownership of a `+1` retain count on
+    /// `raw` (as transferred by `Retained::into_raw`): releasing its
+    /// retain count when dropped may destroy the view, so that retain
+    /// count must not be released by the caller afterwards.
+    pub unsafe fn from_raw(
+        display: &Display,
+        config: &Config,
+        raw: *const std::ffi::c_void,
+    ) -> Self {
+        assert!(!raw.is_null(), "raw NSView must not be null");
+        let raw = unsafe { Retained::from_raw(raw.cast_mut().cast::<NSView>()) }
+            .expect("raw NSView must not be null");
+        Self::from_retained(display, config, raw)
+    }
+
+    /// Create a surface from a raw `NSView` pointer without taking
+    /// ownership of it.
+    ///
+    /// # Safety
+    ///
+    /// The `raw` handle must be a valid `NSView` pointer that was created
+    /// on the main thread for the given `display` and `config`. The
+    /// handle must not be null, and it must stay valid for the entire
+    /// lifetime of the returned surface.
+    ///
+    /// Unlike [`Self::from_raw`], the returned surface retains `raw` for
+    /// itself and releases only that retain count when dropped, so
+    /// dropping it does not destroy the view while the caller keeps its
+    /// own retain count alive.
+    pub unsafe fn from_raw_nonowning(
+        display: &Display,
+        config: &Config,
+        raw: *const std::ffi::c_void,
+    ) -> Self {
+        assert!(!raw.is_null(), "raw NSView must not be null");
+        let raw = unsafe { Retained::retain(raw.cast_mut().cast::<NSView>()) }
+            .expect("raw NSView must not be null");
+        Self::from_retained(display, config, raw)
+    }
+
+    pub(crate) unsafe fn from_raw_with_ownership(
+        display: &Display,
+        config: &Config,
+        raw: *const std::ffi::c_void,
+        owns_raw: bool,
+    ) -> Self {
+        if owns_raw {
+            unsafe { Self::from_raw(display, config, raw) }
+        } else {
+            unsafe { Self::from_raw_nonowning(display, config, raw) }
+        }
+    }
+
+    fn from_retained(display: &Display, config: &Config, raw: Retained<NSView>) -> Self {
+        // SAFETY: The view must have been created on the main thread, as
+        // documented for the `from_raw` constructors.
+        let mtm = unsafe { MainThreadMarker::new_unchecked() };
+        Self {
+            display: display.clone(),
+            config: config.clone(),
+            ns_view: MainThreadBound::new(raw, mtm),
+            _nosync: PhantomData,
+            _ty: PhantomData,
+        }
+    }
+}
+
 impl<T: SurfaceTypeTrait> GlSurface<T> for Surface<T> {
     type Context = PossiblyCurrentContext;
     type SurfaceType = T;

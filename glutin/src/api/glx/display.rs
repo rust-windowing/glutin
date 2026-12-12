@@ -55,6 +55,55 @@ impl Display {
             },
         };
 
+        Self::init(display, screen, error_hook_registrar)
+    }
+
+    /// Create a GLX display from a raw Xlib display handle.
+    ///
+    /// Glutin never closes the Xlib display, so this is currently
+    /// identical to [`Self::from_raw_nonowning`]. It exists for symmetry
+    /// with the other `from_raw` constructors.
+    ///
+    /// # Safety
+    ///
+    /// The `raw` handle must point to a valid Xlib display, `screen` must
+    /// be the screen number of that display, and
+    /// `error_hook_registrar` must be registered in your Xlib error
+    /// handling callback.
+    pub unsafe fn from_raw(
+        raw: *const std::ffi::c_void,
+        screen: i32,
+        error_hook_registrar: XlibErrorHookRegistrar,
+    ) -> Result<Self> {
+        unsafe { Self::from_raw_nonowning(raw, screen, error_hook_registrar) }
+    }
+
+    /// Create a GLX display from a raw Xlib display handle without taking
+    /// ownership of it.
+    ///
+    /// # Safety
+    ///
+    /// The `raw` handle must point to a valid Xlib display, must not be
+    /// null, and must stay valid for the entire lifetime of all objects
+    /// created with the returned display. `screen` must be the screen
+    /// number of that display, and `error_hook_registrar` must be
+    /// registered in your Xlib error handling callback.
+    pub unsafe fn from_raw_nonowning(
+        raw: *const std::ffi::c_void,
+        screen: i32,
+        error_hook_registrar: XlibErrorHookRegistrar,
+    ) -> Result<Self> {
+        if raw.is_null() {
+            return Err(ErrorKind::BadDisplay.into());
+        }
+        Self::init(GlxDisplay(raw as *mut _), screen, error_hook_registrar)
+    }
+
+    fn init(
+        display: GlxDisplay,
+        screen: i32,
+        error_hook_registrar: XlibErrorHookRegistrar,
+    ) -> Result<Self> {
         let glx = match GLX.as_ref() {
             Some(glx) => glx,
             None => return Err(ErrorKind::NotFound.into()),

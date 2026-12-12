@@ -150,6 +150,50 @@ pub struct Config {
 }
 
 impl Config {
+    /// Create a config from a raw `NSOpenGLPixelFormat` pointer.
+    ///
+    /// # Safety
+    ///
+    /// The `raw` handle must be a valid `NSOpenGLPixelFormat` pointer for
+    /// the given `display`. The handle must not be null.
+    ///
+    /// The returned config takes ownership of a `+1` retain count on
+    /// `raw` (as transferred by `Retained::into_raw`).
+    #[allow(deprecated)]
+    pub unsafe fn from_raw(
+        display: &Display,
+        raw: *const std::ffi::c_void,
+        transparency: bool,
+    ) -> Self {
+        assert!(!raw.is_null(), "raw NSOpenGLPixelFormat must not be null");
+        let raw = unsafe { Retained::from_raw(raw.cast_mut().cast::<NSOpenGLPixelFormat>()) }
+            .expect("raw NSOpenGLPixelFormat must not be null");
+        Self { inner: Arc::new(ConfigInner { display: display.clone(), raw, transparency }) }
+    }
+
+    /// Create a config from a raw `NSOpenGLPixelFormat` pointer without
+    /// taking ownership of it.
+    ///
+    /// # Safety
+    ///
+    /// The `raw` handle must be a valid `NSOpenGLPixelFormat` pointer for
+    /// the given `display`. The handle must not be null, and it must stay
+    /// valid for the entire lifetime of the returned config.
+    ///
+    /// Unlike [`Self::from_raw`], the returned config retains `raw` for
+    /// itself and releases only that retain count when dropped.
+    #[allow(deprecated)]
+    pub unsafe fn from_raw_nonowning(
+        display: &Display,
+        raw: *const std::ffi::c_void,
+        transparency: bool,
+    ) -> Self {
+        assert!(!raw.is_null(), "raw NSOpenGLPixelFormat must not be null");
+        let raw = unsafe { Retained::retain(raw.cast_mut().cast::<NSOpenGLPixelFormat>()) }
+            .expect("raw NSOpenGLPixelFormat must not be null");
+        Self { inner: Arc::new(ConfigInner { display: display.clone(), transparency, raw }) }
+    }
+
     #[allow(deprecated)]
     fn raw_attribute(&self, attrib: NSOpenGLPixelFormatAttribute) -> i32 {
         unsafe {
