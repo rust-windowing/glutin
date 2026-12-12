@@ -289,6 +289,52 @@ pub struct Config {
 }
 
 impl Config {
+    /// Create a config from a raw pixel format index and its `HDC`.
+    ///
+    /// The config is created without a cached pixel format descriptor,
+    /// so its attributes are queried with the `ARB` entry points.
+    ///
+    /// # Safety
+    ///
+    /// The `hdc` must be a valid device context for the given `display`,
+    /// and `pixel_format_index` must be a valid pixel format index for
+    /// that device context. The `hdc` must not be null.
+    pub unsafe fn from_raw(
+        display: &Display,
+        hdc: *const std::ffi::c_void,
+        pixel_format_index: i32,
+    ) -> Self {
+        Self {
+            inner: Arc::new(ConfigInner {
+                display: display.clone(),
+                hdc: hdc as HDC,
+                pixel_format_index,
+                descriptor: None,
+            }),
+        }
+    }
+
+    /// Create a config from a raw pixel format index and its `HDC`
+    /// without taking ownership of them.
+    ///
+    /// Pixel format indexes are not destroyed when a config is dropped,
+    /// so this is currently identical to [`Self::from_raw`]. It exists
+    /// for symmetry with the other `from_raw` constructors.
+    ///
+    /// # Safety
+    ///
+    /// The `hdc` must be a valid device context for the given `display`,
+    /// and `pixel_format_index` must be a valid pixel format index for
+    /// that device context. The `hdc` must not be null, and both handles
+    /// must stay valid for the entire lifetime of the returned config.
+    pub unsafe fn from_raw_nonowning(
+        display: &Display,
+        hdc: *const std::ffi::c_void,
+        pixel_format_index: i32,
+    ) -> Self {
+        unsafe { Self::from_raw(display, hdc, pixel_format_index) }
+    }
+
     /// Set the pixel format on the native window.
     ///
     /// # Safety

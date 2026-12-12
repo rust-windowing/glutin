@@ -63,6 +63,7 @@ impl Display {
             raw: GlxContext(context),
             is_gles,
             supports_surfaceless,
+            owns_raw: true,
         };
 
         Ok(NotCurrentContext::new(inner))
@@ -246,6 +247,84 @@ impl NotCurrentContext {
     fn new(inner: ContextInner) -> Self {
         Self { inner }
     }
+
+    /// Create a context that is known to be not current from a raw
+    /// `GLXContext`.
+    ///
+    /// The context is reported as an OpenGL context and surfaceless
+    /// making current is reported as unsupported, since neither can be
+    /// determined from the raw handle alone.
+    ///
+    /// # Safety
+    ///
+    /// The `raw` handle must be a valid `GLXContext` that was created for
+    /// the given `display` and `config`, and must not be current on any
+    /// thread. The handle must not be null.
+    ///
+    /// The returned context takes ownership of `raw`: it will be destroyed
+    /// with `glXDestroyContext` when dropped, so `raw` must not be used
+    /// (in particular, not destroyed) by the caller afterwards.
+    pub unsafe fn from_raw(
+        display: &Display,
+        config: &Config,
+        raw: *const std::ffi::c_void,
+    ) -> Self {
+        unsafe { Self::new(from_raw_inner(display, config, raw, true)) }
+    }
+
+    /// Create a context that is known to be not current from a raw
+    /// `GLXContext` without taking ownership of it.
+    ///
+    /// See [`Self::from_raw`] for the reported Api and surfaceless
+    /// support.
+    ///
+    /// # Safety
+    ///
+    /// The `raw` handle must be a valid `GLXContext` that was created for
+    /// the given `display` and `config`, and must not be current on any
+    /// thread. The handle must not be null, and it must stay valid for
+    /// the entire lifetime of the returned context.
+    ///
+    /// Unlike [`Self::from_raw`], the returned context does not own
+    /// `raw`: dropping it will not call `glXDestroyContext`. The caller
+    /// keeps ownership and remains responsible for destroying `raw`.
+    pub unsafe fn from_raw_nonowning(
+        display: &Display,
+        config: &Config,
+        raw: *const std::ffi::c_void,
+    ) -> Self {
+        unsafe { Self::new(from_raw_inner(display, config, raw, false)) }
+    }
+
+    pub(crate) unsafe fn from_raw_with_ownership(
+        display: &Display,
+        config: &Config,
+        raw: *const std::ffi::c_void,
+        owns_raw: bool,
+    ) -> Self {
+        unsafe { Self::new(from_raw_inner(display, config, raw, owns_raw)) }
+    }
+}
+
+/// Build a [`ContextInner`] from a raw `GLXContext` handle.
+///
+/// # Safety
+///
+/// Same requirements as [`NotCurrentContext::from_raw`].
+unsafe fn from_raw_inner(
+    display: &Display,
+    config: &Config,
+    raw: *const std::ffi::c_void,
+    owns_raw: bool,
+) -> ContextInner {
+    ContextInner {
+        display: display.clone(),
+        config: config.clone(),
+        raw: GlxContext(raw),
+        is_gles: false,
+        supports_surfaceless: false,
+        owns_raw,
+    }
 }
 
 impl NotCurrentGlContext for NotCurrentContext {
@@ -319,6 +398,65 @@ pub struct PossiblyCurrentContext {
     inner: ContextInner,
     // The context could be current only on the one thread.
     _nosendsync: PhantomData<GLXContext>,
+}
+
+impl PossiblyCurrentContext {
+    /// Create a context that could be current on the calling thread from a
+    /// raw `GLXContext`.
+    ///
+    /// See [`NotCurrentContext::from_raw`] for the reported Api and
+    /// surfaceless support.
+    ///
+    /// # Safety
+    ///
+    /// The `raw` handle must be a valid `GLXContext` that was created for
+    /// the given `display` and `config`. The handle must not be null.
+    ///
+    /// The returned context takes ownership of `raw`: it will be destroyed
+    /// with `glXDestroyContext` when dropped, so `raw` must not be used
+    /// (in particular, not destroyed) by the caller afterwards.
+    pub unsafe fn from_raw(
+        display: &Display,
+        config: &Config,
+        raw: *const std::ffi::c_void,
+    ) -> Self {
+        unsafe { Self::from_raw_with_ownership(display, config, raw, true) }
+    }
+
+    /// Create a context that could be current on the calling thread from a
+    /// raw `GLXContext` without taking ownership of it.
+    ///
+    /// See [`NotCurrentContext::from_raw`] for the reported Api and
+    /// surfaceless support.
+    ///
+    /// # Safety
+    ///
+    /// The `raw` handle must be a valid `GLXContext` that was created for
+    /// the given `display` and `config`. The handle must not be null, and
+    /// it must stay valid for the entire lifetime of the returned context.
+    ///
+    /// Unlike [`Self::from_raw`], the returned context does not own
+    /// `raw`: dropping it will not call `glXDestroyContext`. The caller
+    /// keeps ownership and remains responsible for destroying `raw`.
+    pub unsafe fn from_raw_nonowning(
+        display: &Display,
+        config: &Config,
+        raw: *const std::ffi::c_void,
+    ) -> Self {
+        unsafe { Self::from_raw_with_ownership(display, config, raw, false) }
+    }
+
+    pub(crate) unsafe fn from_raw_with_ownership(
+        display: &Display,
+        config: &Config,
+        raw: *const std::ffi::c_void,
+        owns_raw: bool,
+    ) -> Self {
+        Self {
+            inner: unsafe { from_raw_inner(display, config, raw, owns_raw) },
+            _nosendsync: PhantomData,
+        }
+    }
 }
 
 impl PossiblyCurrentGlContext for PossiblyCurrentContext {
@@ -395,6 +533,8 @@ struct ContextInner {
     raw: GlxContext,
     is_gles: bool,
     supports_surfaceless: bool,
+    /// Whether dropping this context destroys the raw `GLXContext`.
+    owns_raw: bool,
 }
 
 impl ContextInner {
@@ -450,9 +590,11 @@ impl ContextInner {
 
 impl Drop for ContextInner {
     fn drop(&mut self) {
-        let _ = super::last_glx_error(|| unsafe {
-            self.display.inner.glx.DestroyContext(self.display.inner.raw.cast(), *self.raw);
-        });
+        if self.owns_raw {
+            let _ = super::last_glx_error(|| unsafe {
+                self.display.inner.glx.DestroyContext(self.display.inner.raw.cast(), *self.raw);
+            });
+        }
     }
 }
 

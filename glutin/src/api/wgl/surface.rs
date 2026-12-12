@@ -22,7 +22,7 @@ use crate::prelude::*;
 use crate::private::Sealed;
 use crate::surface::{
     AsRawSurface, GlSurface, PbufferSurface, PixmapSurface, RawSurface, SurfaceAttributes,
-    SurfaceTypeTrait, SwapInterval, WindowSurface,
+    SurfaceType, SurfaceTypeTrait, SwapInterval, WindowSurface,
 };
 
 use super::config::Config;
@@ -80,6 +80,8 @@ impl Display {
             display: self.clone(),
             config: config.clone(),
             raw: WglSurface::PBuffer(hbuf, hdc as _),
+            owns_surface: true,
+            owns_hdc: true,
             _ty: PhantomData,
         };
 
@@ -109,6 +111,8 @@ impl Display {
             display: self.clone(),
             config: config.clone(),
             raw: WglSurface::Window(hwnd, hdc),
+            owns_surface: true,
+            owns_hdc: true,
             _ty: PhantomData,
         };
 
@@ -121,6 +125,11 @@ pub struct Surface<T: SurfaceTypeTrait> {
     display: Display,
     config: Config,
     pub(crate) raw: WglSurface,
+    /// Whether dropping this surface destroys the raw surface handle
+    /// (`HPBUFFEREXT` for pbuffers; window handles are never destroyed).
+    owns_surface: bool,
+    /// Whether dropping this surface releases the `HDC` obtained for it.
+    owns_hdc: bool,
     _ty: PhantomData<T>,
 }
 
@@ -128,6 +137,82 @@ pub struct Surface<T: SurfaceTypeTrait> {
 unsafe impl<T: SurfaceTypeTrait> Send for Surface<T> {}
 
 impl<T: SurfaceTypeTrait> Surface<T> {
+    /// Create a surface from a raw handle and its `HDC`.
+    ///
+    /// For a [`WindowSurface`] `raw` is the `HWND` and `hdc` is the
+    /// device context obtained for it (for example with `GetDC`). For a
+    /// [`PbufferSurface`] `raw` is the `HPBUFFEREXT` and `hdc` is the
+    /// device context obtained for it (for example with
+    /// `GetPbufferDCARB`). Pixmap surfaces are not supported with WGL.
+    ///
+    /// # Safety
+    ///
+    /// The handles must be valid, must match `T`, and must have been
+    /// created for the given `display` and `config`. Neither handle must
+    /// be null.
+    ///
+    /// The returned surface takes ownership of both handles: dropping it
+    /// releases the `HDC` and, for pbuffers, destroys the pbuffer, so
+    /// neither handle must be used (in particular, not released or
+    /// destroyed) by the caller afterwards.
+    pub unsafe fn from_raw(
+        display: &Display,
+        config: &Config,
+        raw: *const std::ffi::c_void,
+        hdc: *const std::ffi::c_void,
+    ) -> Self {
+        unsafe { Self::from_raw_with_ownership(display, config, raw, hdc, true, true) }
+    }
+
+    /// Create a surface from a raw handle and its `HDC` without taking
+    /// ownership of them.
+    ///
+    /// See [`Self::from_raw`] for the meaning of `raw` and `hdc`.
+    ///
+    /// # Safety
+    ///
+    /// The handles must be valid, must match `T`, and must have been
+    /// created for the given `display` and `config`. Neither handle must
+    /// be null, and both must stay valid for the entire lifetime of the
+    /// returned surface.
+    ///
+    /// Unlike [`Self::from_raw`], the returned surface owns neither
+    /// handle: dropping it will not release the `HDC` or destroy the
+    /// pbuffer. The caller keeps ownership of both handles.
+    pub unsafe fn from_raw_nonowning(
+        display: &Display,
+        config: &Config,
+        raw: *const std::ffi::c_void,
+        hdc: *const std::ffi::c_void,
+    ) -> Self {
+        unsafe { Self::from_raw_with_ownership(display, config, raw, hdc, false, false) }
+    }
+
+    pub(crate) unsafe fn from_raw_with_ownership(
+        display: &Display,
+        config: &Config,
+        raw: *const std::ffi::c_void,
+        hdc: *const std::ffi::c_void,
+        owns_surface: bool,
+        owns_hdc: bool,
+    ) -> Self {
+        let raw = match T::surface_type() {
+            SurfaceType::Window => WglSurface::Window(raw as HWND, hdc as HDC),
+            SurfaceType::Pbuffer => WglSurface::PBuffer(raw as HPBUFFEREXT, hdc as HDC),
+            SurfaceType::Pixmap => {
+                panic!("pixmap surfaces are not supported with WGL")
+            },
+        };
+        Self {
+            display: display.clone(),
+            config: config.clone(),
+            raw,
+            owns_surface,
+            owns_hdc,
+            _ty: PhantomData,
+        }
+    }
+
     fn raw_attribute(&self, attr: GLenum) -> Option<c_int> {
         match self.raw {
             WglSurface::Window(..) => None,
@@ -149,12 +234,20 @@ impl<T: SurfaceTypeTrait> Drop for Surface<T> {
         unsafe {
             match self.raw {
                 WglSurface::Window(hwnd, hdc) => {
-                    gdi::ReleaseDC(hwnd, hdc);
+                    if self.owns_hdc {
+                        gdi::ReleaseDC(hwnd, hdc);
+                    }
                 },
                 WglSurface::PBuffer(hbuf, hdc) => {
-                    let extra = self.display.inner.wgl_extra.unwrap();
-                    extra.ReleasePbufferDCARB(hbuf, hdc as _);
-                    extra.DestroyPbufferARB(hbuf);
+                    if self.owns_hdc || self.owns_surface {
+                        let extra = self.display.inner.wgl_extra.unwrap();
+                        if self.owns_hdc {
+                            extra.ReleasePbufferDCARB(hbuf, hdc as _);
+                        }
+                        if self.owns_surface {
+                            extra.DestroyPbufferARB(hbuf);
+                        }
+                    }
                 },
             }
         }

@@ -524,6 +524,88 @@ impl AsRawContext for NotCurrentContext {
 
 impl Sealed for NotCurrentContext {}
 
+impl NotCurrentContext {
+    /// Create a context that is known to be not current from a raw
+    /// context handle.
+    ///
+    /// The `display`, `config` and `raw` must all belong to the same Api;
+    /// mixing them panics.
+    ///
+    /// # Safety
+    ///
+    /// The raw handle must be a valid context created for the given
+    /// `display` and `config`, and must not be current on any thread.
+    /// See the platform specific `from_raw` constructors in
+    /// [`crate::api`] for the exact requirements of each handle, including
+    /// the null sentinel of the Api, which must not be passed.
+    ///
+    /// The returned context takes ownership of the raw handle: dropping
+    /// it destroys the underlying context, so the handle must not be
+    /// used (in particular, not destroyed) by the caller afterwards.
+    /// For CGL the caller must transfer a `+1` retain count.
+    pub unsafe fn from_raw(display: &Display, config: &Config, raw: RawContext) -> Self {
+        unsafe { Self::from_raw_with_ownership(display, config, raw, true) }
+    }
+
+    /// Create a context that is known to be not current from a raw
+    /// context handle without taking ownership of it.
+    ///
+    /// The `display`, `config` and `raw` must all belong to the same Api;
+    /// mixing them panics.
+    ///
+    /// # Safety
+    ///
+    /// The raw handle must be a valid context created for the given
+    /// `display` and `config`, and must not be current on any thread.
+    /// See the platform specific `from_raw_nonowning` constructors in
+    /// [`crate::api`] for the exact requirements of each handle.
+    ///
+    /// The raw handle must stay valid for the entire lifetime of the
+    /// returned context. Unlike [`Self::from_raw`], dropping the returned
+    /// context does not destroy the underlying context; the caller keeps
+    /// ownership of the handle.
+    pub unsafe fn from_raw_nonowning(display: &Display, config: &Config, raw: RawContext) -> Self {
+        unsafe { Self::from_raw_with_ownership(display, config, raw, false) }
+    }
+
+    pub(crate) unsafe fn from_raw_with_ownership(
+        display: &Display,
+        config: &Config,
+        raw: RawContext,
+        owns_raw: bool,
+    ) -> Self {
+        match (display, config, raw) {
+            #[cfg(egl_backend)]
+            (Display::Egl(display), Config::Egl(config), RawContext::Egl(raw)) => {
+                Self::Egl(unsafe {
+                    NotCurrentEglContext::from_raw_with_ownership(display, config, raw, owns_raw)
+                })
+            },
+            #[cfg(glx_backend)]
+            (Display::Glx(display), Config::Glx(config), RawContext::Glx(raw)) => {
+                Self::Glx(unsafe {
+                    NotCurrentGlxContext::from_raw_with_ownership(display, config, raw, owns_raw)
+                })
+            },
+            #[cfg(wgl_backend)]
+            (Display::Wgl(display), Config::Wgl(config), RawContext::Wgl(raw)) => {
+                Self::Wgl(unsafe {
+                    NotCurrentWglContext::from_raw_with_ownership(
+                        display, config, raw as _, owns_raw,
+                    )
+                })
+            },
+            #[cfg(cgl_backend)]
+            (Display::Cgl(display), Config::Cgl(config), RawContext::Cgl(raw)) => {
+                Self::Cgl(unsafe {
+                    NotCurrentCglContext::from_raw_with_ownership(display, config, raw, owns_raw)
+                })
+            },
+            _ => panic!("display, config and raw context must use the same Api"),
+        }
+    }
+}
+
 /// A context that is possibly current on the current thread.
 ///
 /// The context that could be current on the current thread can neither be
@@ -655,6 +737,94 @@ impl AsRawContext for PossiblyCurrentContext {
 }
 
 impl Sealed for PossiblyCurrentContext {}
+
+impl PossiblyCurrentContext {
+    /// Create a context that is possibly current on the current thread
+    /// from a raw context handle.
+    ///
+    /// The `display`, `config` and `raw` must all belong to the same Api;
+    /// mixing them panics.
+    ///
+    /// # Safety
+    ///
+    /// The raw handle must be a valid context created for the given
+    /// `display` and `config`. See the platform specific `from_raw`
+    /// constructors in [`crate::api`] for the exact requirements of each
+    /// handle, including the null sentinel of the Api, which must not be
+    /// passed.
+    ///
+    /// The returned context takes ownership of the raw handle: dropping
+    /// it destroys the underlying context, so the handle must not be
+    /// used (in particular, not destroyed) by the caller afterwards.
+    /// For CGL the caller must transfer a `+1` retain count.
+    pub unsafe fn from_raw(display: &Display, config: &Config, raw: RawContext) -> Self {
+        unsafe { Self::from_raw_with_ownership(display, config, raw, true) }
+    }
+
+    /// Create a context that is possibly current on the current thread
+    /// from a raw context handle without taking ownership of it.
+    ///
+    /// The `display`, `config` and `raw` must all belong to the same Api;
+    /// mixing them panics.
+    ///
+    /// # Safety
+    ///
+    /// The raw handle must be a valid context created for the given
+    /// `display` and `config`. See the platform specific
+    /// `from_raw_nonowning` constructors in [`crate::api`] for the exact
+    /// requirements of each handle.
+    ///
+    /// The raw handle must stay valid for the entire lifetime of the
+    /// returned context. Unlike [`Self::from_raw`], dropping the returned
+    /// context does not destroy the underlying context; the caller keeps
+    /// ownership of the handle.
+    pub unsafe fn from_raw_nonowning(display: &Display, config: &Config, raw: RawContext) -> Self {
+        unsafe { Self::from_raw_with_ownership(display, config, raw, false) }
+    }
+
+    pub(crate) unsafe fn from_raw_with_ownership(
+        display: &Display,
+        config: &Config,
+        raw: RawContext,
+        owns_raw: bool,
+    ) -> Self {
+        match (display, config, raw) {
+            #[cfg(egl_backend)]
+            (Display::Egl(display), Config::Egl(config), RawContext::Egl(raw)) => {
+                Self::Egl(unsafe {
+                    PossiblyCurrentEglContext::from_raw_with_ownership(
+                        display, config, raw, owns_raw,
+                    )
+                })
+            },
+            #[cfg(glx_backend)]
+            (Display::Glx(display), Config::Glx(config), RawContext::Glx(raw)) => {
+                Self::Glx(unsafe {
+                    PossiblyCurrentGlxContext::from_raw_with_ownership(
+                        display, config, raw, owns_raw,
+                    )
+                })
+            },
+            #[cfg(wgl_backend)]
+            (Display::Wgl(display), Config::Wgl(config), RawContext::Wgl(raw)) => {
+                Self::Wgl(unsafe {
+                    PossiblyCurrentWglContext::from_raw_with_ownership(
+                        display, config, raw as _, owns_raw,
+                    )
+                })
+            },
+            #[cfg(cgl_backend)]
+            (Display::Cgl(display), Config::Cgl(config), RawContext::Cgl(raw)) => {
+                Self::Cgl(unsafe {
+                    PossiblyCurrentCglContext::from_raw_with_ownership(
+                        display, config, raw, owns_raw,
+                    )
+                })
+            },
+            _ => panic!("display, config and raw context must use the same Api"),
+        }
+    }
+}
 
 /// Raw context.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

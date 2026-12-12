@@ -72,6 +72,7 @@ impl Display {
             raw: context,
             is_gles,
             supports_surfaceless,
+            owns_raw: true,
         };
         Ok(NotCurrentContext { inner })
     }
@@ -233,6 +234,76 @@ impl NotCurrentContext {
     fn new(inner: ContextInner) -> Self {
         Self { inner }
     }
+
+    /// Create a context that is known to be not current to the calling
+    /// thread from a raw `HGLRC`.
+    ///
+    /// The context is reported as an OpenGL context and surfaceless
+    /// making current is reported as unsupported, since neither can be
+    /// determined from the raw handle alone.
+    ///
+    /// # Safety
+    ///
+    /// The `raw` handle must be a valid `HGLRC` that was created for the
+    /// given `display` and `config`, and must not be current on any
+    /// thread. The handle must not be null.
+    ///
+    /// The returned context takes ownership of `raw`: it will be deleted
+    /// with `wglDeleteContext` when dropped, so `raw` must not be used
+    /// (in particular, not deleted) by the caller afterwards.
+    pub unsafe fn from_raw(display: &Display, config: &Config, raw: HGLRC) -> Self {
+        unsafe { Self::new(from_raw_inner(display, config, raw, true)) }
+    }
+
+    /// Create a context that is known to be not current to the calling
+    /// thread from a raw `HGLRC` without taking ownership of it.
+    ///
+    /// See [`Self::from_raw`] for the reported Api and surfaceless
+    /// support.
+    ///
+    /// # Safety
+    ///
+    /// The `raw` handle must be a valid `HGLRC` that was created for the
+    /// given `display` and `config`, and must not be current on any
+    /// thread. The handle must not be null, and it must stay valid for
+    /// the entire lifetime of the returned context.
+    ///
+    /// Unlike [`Self::from_raw`], the returned context does not own
+    /// `raw`: dropping it will not call `wglDeleteContext`. The caller
+    /// keeps ownership and remains responsible for deleting `raw`.
+    pub unsafe fn from_raw_nonowning(display: &Display, config: &Config, raw: HGLRC) -> Self {
+        unsafe { Self::new(from_raw_inner(display, config, raw, false)) }
+    }
+
+    pub(crate) unsafe fn from_raw_with_ownership(
+        display: &Display,
+        config: &Config,
+        raw: HGLRC,
+        owns_raw: bool,
+    ) -> Self {
+        unsafe { Self::new(from_raw_inner(display, config, raw, owns_raw)) }
+    }
+}
+
+/// Build a [`ContextInner`] from a raw `HGLRC` handle.
+///
+/// # Safety
+///
+/// Same requirements as [`NotCurrentContext::from_raw`].
+unsafe fn from_raw_inner(
+    display: &Display,
+    config: &Config,
+    raw: HGLRC,
+    owns_raw: bool,
+) -> ContextInner {
+    ContextInner {
+        display: display.clone(),
+        config: config.clone(),
+        raw: WglContext(raw),
+        is_gles: false,
+        supports_surfaceless: false,
+        owns_raw,
+    }
 }
 
 impl NotCurrentGlContext for NotCurrentContext {
@@ -303,6 +374,57 @@ pub struct PossiblyCurrentContext {
     inner: ContextInner,
     // The context could be current only on the one thread.
     _nosendsync: PhantomData<HGLRC>,
+}
+
+impl PossiblyCurrentContext {
+    /// Create a context that could be current to the calling thread from
+    /// a raw `HGLRC`.
+    ///
+    /// See [`NotCurrentContext::from_raw`] for the reported Api and
+    /// surfaceless support.
+    ///
+    /// # Safety
+    ///
+    /// The `raw` handle must be a valid `HGLRC` that was created for the
+    /// given `display` and `config`. The handle must not be null.
+    ///
+    /// The returned context takes ownership of `raw`: it will be deleted
+    /// with `wglDeleteContext` when dropped, so `raw` must not be used
+    /// (in particular, not deleted) by the caller afterwards.
+    pub unsafe fn from_raw(display: &Display, config: &Config, raw: HGLRC) -> Self {
+        unsafe { Self::from_raw_with_ownership(display, config, raw, true) }
+    }
+
+    /// Create a context that could be current to the calling thread from
+    /// a raw `HGLRC` without taking ownership of it.
+    ///
+    /// See [`NotCurrentContext::from_raw`] for the reported Api and
+    /// surfaceless support.
+    ///
+    /// # Safety
+    ///
+    /// The `raw` handle must be a valid `HGLRC` that was created for the
+    /// given `display` and `config`. The handle must not be null, and it
+    /// must stay valid for the entire lifetime of the returned context.
+    ///
+    /// Unlike [`Self::from_raw`], the returned context does not own
+    /// `raw`: dropping it will not call `wglDeleteContext`. The caller
+    /// keeps ownership and remains responsible for deleting `raw`.
+    pub unsafe fn from_raw_nonowning(display: &Display, config: &Config, raw: HGLRC) -> Self {
+        unsafe { Self::from_raw_with_ownership(display, config, raw, false) }
+    }
+
+    pub(crate) unsafe fn from_raw_with_ownership(
+        display: &Display,
+        config: &Config,
+        raw: HGLRC,
+        owns_raw: bool,
+    ) -> Self {
+        Self {
+            inner: unsafe { from_raw_inner(display, config, raw, owns_raw) },
+            _nosendsync: PhantomData,
+        }
+    }
 }
 
 impl PossiblyCurrentGlContext for PossiblyCurrentContext {
@@ -387,6 +509,8 @@ struct ContextInner {
     raw: WglContext,
     is_gles: bool,
     supports_surfaceless: bool,
+    /// Whether dropping this context deletes the raw `HGLRC`.
+    owns_raw: bool,
 }
 
 impl fmt::Debug for ContextInner {
@@ -453,8 +577,10 @@ impl ContextInner {
 
 impl Drop for ContextInner {
     fn drop(&mut self) {
-        unsafe {
-            wgl::DeleteContext(*self.raw);
+        if self.owns_raw {
+            unsafe {
+                wgl::DeleteContext(*self.raw);
+            }
         }
     }
 }

@@ -1,5 +1,9 @@
 # Unreleased
 
+- Added `from_raw` and `from_raw_nonowning` constructors for contexts, surfaces, configs and
+  displays on all backends (EGL, GLX, WGL and CGL), at both the platform specific and the
+  cross-platform level. The `from_raw_nonowning` variants wrap a raw handle without taking
+  ownership of it, so dropping the returned object does not destroy the underlying handle.
 - **Breaking:** Added `make_current_surfaceless(self)` for `{Possibly,Not}CurrentGlContext`.
 - **Breaking:** CGL (macOS) no longer requests an `NSOpenGLProfile` unless `Api::OPENGL` was
   requested via `ConfigTemplateBuilder::with_api`.

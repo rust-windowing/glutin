@@ -64,6 +64,7 @@ impl Display {
             native_window: None,
             config,
             raw: surface,
+            owns_raw: true,
             _ty: PhantomData,
         })
     }
@@ -147,6 +148,7 @@ impl Display {
             config,
             native_window: None,
             raw: surface,
+            owns_raw: true,
             _ty: PhantomData,
         })
     }
@@ -224,6 +226,7 @@ impl Display {
             config,
             native_window: Some(native_window),
             raw: surface,
+            owns_raw: true,
             _ty: PhantomData,
         })
     }
@@ -243,6 +246,11 @@ pub struct Surface<T: SurfaceTypeTrait> {
     config: Config,
     pub(crate) raw: EGLSurface,
     native_window: Option<NativeWindow>,
+    /// Whether dropping this surface destroys the raw `EGLSurface`.
+    ///
+    /// Set to `false` for surfaces created with
+    /// [`Surface::from_raw_nonowning`].
+    owns_raw: bool,
     _ty: PhantomData<T>,
 }
 
@@ -250,6 +258,68 @@ pub struct Surface<T: SurfaceTypeTrait> {
 unsafe impl<T: SurfaceTypeTrait> Send for Surface<T> {}
 
 impl<T: SurfaceTypeTrait> Surface<T> {
+    /// Create a surface from a raw `EGLSurface`.
+    ///
+    /// The surface is created without a native window, so
+    /// [`GlSurface::resize`] on a window surface is a no-op.
+    ///
+    /// # Safety
+    ///
+    /// The `raw` handle must be a valid `EGLSurface` of type `T` that was
+    /// created for the given `display` and `config`. The handle must not
+    /// be `EGL_NO_SURFACE`.
+    ///
+    /// The returned surface takes ownership of `raw`: it will be destroyed
+    /// with `eglDestroySurface` when dropped, so `raw` must not be used
+    /// (in particular, not destroyed) by the caller afterwards.
+    pub unsafe fn from_raw(
+        display: &Display,
+        config: &Config,
+        raw: *const std::ffi::c_void,
+    ) -> Self {
+        unsafe { Self::from_raw_with_ownership(display, config, raw, true) }
+    }
+
+    /// Create a surface from a raw `EGLSurface` without taking ownership
+    /// of it.
+    ///
+    /// The surface is created without a native window, so
+    /// [`GlSurface::resize`] on a window surface is a no-op.
+    ///
+    /// # Safety
+    ///
+    /// The `raw` handle must be a valid `EGLSurface` of type `T` that was
+    /// created for the given `display` and `config`. The handle must not
+    /// be `EGL_NO_SURFACE`, and it must stay valid for the entire lifetime
+    /// of the returned surface.
+    ///
+    /// Unlike [`Self::from_raw`], the returned surface does not own
+    /// `raw`: dropping it will not call `eglDestroySurface`. The caller
+    /// keeps ownership and remains responsible for destroying `raw`.
+    pub unsafe fn from_raw_nonowning(
+        display: &Display,
+        config: &Config,
+        raw: *const std::ffi::c_void,
+    ) -> Self {
+        unsafe { Self::from_raw_with_ownership(display, config, raw, false) }
+    }
+
+    pub(crate) unsafe fn from_raw_with_ownership(
+        display: &Display,
+        config: &Config,
+        raw: *const std::ffi::c_void,
+        owns_raw: bool,
+    ) -> Self {
+        Self {
+            display: display.clone(),
+            config: config.clone(),
+            native_window: None,
+            raw,
+            owns_raw,
+            _ty: PhantomData,
+        }
+    }
+
     /// Swaps the underlying back buffers when the surface is not single
     /// buffered and pass the [`Rect`] information to the system
     /// compositor. Providing empty slice will damage the entire surface.
@@ -313,8 +383,10 @@ impl<T: SurfaceTypeTrait> Surface<T> {
 
 impl<T: SurfaceTypeTrait> Drop for Surface<T> {
     fn drop(&mut self) {
-        unsafe {
-            self.display.inner.egl.DestroySurface(*self.display.inner.raw, self.raw);
+        if self.owns_raw {
+            unsafe {
+                self.display.inner.egl.DestroySurface(*self.display.inner.raw, self.raw);
+            }
         }
     }
 }
@@ -391,7 +463,10 @@ impl<T: SurfaceTypeTrait> GlSurface<T> for Surface<T> {
     }
 
     fn resize(&self, _context: &Self::Context, width: NonZeroU32, height: NonZeroU32) {
-        self.native_window.as_ref().unwrap().resize(width, height)
+        // Surfaces built from a raw handle have no native window to resize.
+        if let Some(native_window) = self.native_window.as_ref() {
+            native_window.resize(width, height);
+        }
     }
 }
 

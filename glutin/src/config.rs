@@ -512,6 +512,87 @@ impl X11GlConfigExt for Config {
 
 impl Sealed for Config {}
 
+impl Config {
+    /// Create a config from a raw config handle.
+    ///
+    /// The `display` and `raw` must belong to the same Api; mixing them
+    /// panics. On WGL a device context for the screen is obtained for
+    /// the pixel format index, since [`RawConfig::Wgl`] only carries the
+    /// index itself. On CGL the config is reported as not supporting
+    /// transparency, since that cannot be determined from the raw
+    /// handle.
+    ///
+    /// # Safety
+    ///
+    /// The raw handle must be a valid config created for the given
+    /// `display`. See the platform specific `from_raw` constructors in
+    /// [`crate::api`] for the exact requirements of each handle.
+    ///
+    /// The returned config takes ownership of the raw handle where the
+    /// Api has an owning config object (CGL, where the caller must
+    /// transfer a `+1` retain count).
+    pub unsafe fn from_raw(display: &Display, raw: RawConfig) -> Self {
+        unsafe { Self::from_raw_with_ownership(display, raw, true) }
+    }
+
+    /// Create a config from a raw config handle without taking ownership
+    /// of it.
+    ///
+    /// See [`Self::from_raw`] for the Api matching rules and the WGL and
+    /// CGL notes.
+    ///
+    /// # Safety
+    ///
+    /// The raw handle must be a valid config created for the given
+    /// `display`, and it must stay valid for the entire lifetime of the
+    /// returned config. See the platform specific `from_raw_nonowning`
+    /// constructors in [`crate::api`] for the exact requirements of each
+    /// handle.
+    pub unsafe fn from_raw_nonowning(display: &Display, raw: RawConfig) -> Self {
+        unsafe { Self::from_raw_with_ownership(display, raw, false) }
+    }
+
+    pub(crate) unsafe fn from_raw_with_ownership(
+        display: &Display,
+        raw: RawConfig,
+        owns_raw: bool,
+    ) -> Self {
+        match (display, raw) {
+            #[cfg(egl_backend)]
+            (Display::Egl(display), RawConfig::Egl(raw)) => Self::Egl(if owns_raw {
+                unsafe { EglConfig::from_raw(display, raw) }
+            } else {
+                unsafe { EglConfig::from_raw_nonowning(display, raw) }
+            }),
+            #[cfg(glx_backend)]
+            (Display::Glx(display), RawConfig::Glx(raw)) => Self::Glx(if owns_raw {
+                unsafe { GlxConfig::from_raw(display, raw) }
+            } else {
+                unsafe { GlxConfig::from_raw_nonowning(display, raw) }
+            }),
+            #[cfg(wgl_backend)]
+            (Display::Wgl(display), RawConfig::Wgl(raw)) => {
+                let hdc = unsafe { windows_sys::Win32::Graphics::Gdi::GetDC(std::ptr::null_mut()) };
+                assert!(!hdc.is_null(), "failed to obtain an HDC for the raw WGL config");
+                Self::Wgl(if owns_raw {
+                    unsafe { WglConfig::from_raw(display, hdc as *const std::ffi::c_void, raw) }
+                } else {
+                    unsafe {
+                        WglConfig::from_raw_nonowning(display, hdc as *const std::ffi::c_void, raw)
+                    }
+                })
+            },
+            #[cfg(cgl_backend)]
+            (Display::Cgl(display), RawConfig::Cgl(raw)) => Self::Cgl(if owns_raw {
+                unsafe { CglConfig::from_raw(display, raw, false) }
+            } else {
+                unsafe { CglConfig::from_raw_nonowning(display, raw, false) }
+            }),
+            _ => panic!("display and raw config must use the same Api"),
+        }
+    }
+}
+
 /// Raw config.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RawConfig {

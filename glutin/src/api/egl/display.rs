@@ -75,7 +75,7 @@ impl Display {
                 }
             })?;
 
-        Self::initialize_display(egl, display, Some(raw_display))
+        Self::initialize_display(egl, display, Some(raw_display), true)
     }
 
     /// Create an EGL display using the specified device.
@@ -177,7 +177,66 @@ impl Display {
         }
         .map(EglDisplay::Ext)?;
 
-        Self::initialize_display(egl, platform_display, None)
+        Self::initialize_display(egl, platform_display, None, true)
+    }
+
+    /// Create an EGL display from a raw `EGLDisplay` handle.
+    ///
+    /// The display is treated as a legacy display: surfaces created from
+    /// it use `eglCreateWindowSurface` and related legacy entry points.
+    /// If the display has not been initialized yet, it is initialized
+    /// with `eglInitialize`; initializing an already initialized display
+    /// is a no-op according to the EGL specification.
+    ///
+    /// # Safety
+    ///
+    /// The `raw` handle must be a valid `EGLDisplay` and must not be
+    /// `EGL_NO_DISPLAY`.
+    ///
+    /// The returned display takes ownership of the display connection:
+    /// when the last reference to it is dropped and the display tracks
+    /// references (`EGL_KHR_display_reference`), it is terminated with
+    /// `eglTerminate`.
+    pub unsafe fn from_raw(raw: *const std::ffi::c_void) -> Result<Self> {
+        unsafe { Self::from_raw_with_ownership(raw, true) }
+    }
+
+    /// Create an EGL display from a raw `EGLDisplay` handle without taking
+    /// ownership of it.
+    ///
+    /// See [`Self::from_raw`] for the treatment of the display as a legacy
+    /// display and for initialization.
+    ///
+    /// # Safety
+    ///
+    /// The `raw` handle must be a valid `EGLDisplay`, must not be
+    /// `EGL_NO_DISPLAY`, and must stay valid for the entire lifetime of
+    /// all objects created with the returned display.
+    ///
+    /// Unlike [`Self::from_raw`], the returned display does not own the
+    /// display connection: dropping it will not call `eglTerminate`. The
+    /// caller keeps ownership and remains responsible for terminating
+    /// `raw`.
+    pub unsafe fn from_raw_nonowning(raw: *const std::ffi::c_void) -> Result<Self> {
+        unsafe { Self::from_raw_with_ownership(raw, false) }
+    }
+
+    pub(crate) unsafe fn from_raw_with_ownership(
+        raw: *const std::ffi::c_void,
+        owns_raw: bool,
+    ) -> Result<Self> {
+        let egl = match EGL.as_ref() {
+            Some(egl) => egl,
+            None => return Err(ErrorKind::NotFound.into()),
+        };
+
+        if raw.is_null() {
+            return Err(ErrorKind::BadDisplay.into());
+        }
+
+        CLIENT_EXTENSIONS.get_or_init(|| get_extensions(egl, egl::NO_DISPLAY));
+
+        Self::initialize_display(egl, EglDisplay::Legacy(raw), None, owns_raw)
     }
 
     /// Get the [`Device`] the display is using.
@@ -515,6 +574,7 @@ impl Display {
         egl: &'static Egl,
         display: EglDisplay,
         raw_display_handle: Option<RawDisplayHandle>,
+        owns_raw: bool,
     ) -> Result<Self> {
         let version = unsafe {
             let (mut major, mut minor) = (0, 0);
@@ -559,6 +619,7 @@ impl Display {
             version,
             display_extensions,
             features,
+            owns_raw,
         });
         Ok(Self { inner })
     }
@@ -653,6 +714,10 @@ pub(crate) struct DisplayInner {
     /// The features supported by the display.
     pub(crate) features: DisplayFeatures,
 
+    /// Whether dropping the last display reference terminates the raw
+    /// `EGLDisplay` (when it tracks references).
+    pub(crate) owns_raw: bool,
+
     /// The raw display used to create EGL display.
     pub(crate) _native_display: Option<NativeDisplay>,
 }
@@ -701,7 +766,7 @@ impl fmt::Debug for DisplayInner {
 
 impl Drop for DisplayInner {
     fn drop(&mut self) {
-        if self.uses_display_reference() {
+        if self.owns_raw && self.uses_display_reference() {
             unsafe {
                 self.egl.Terminate(*self.raw);
             }

@@ -192,8 +192,13 @@ impl Display {
                 return Err(super::check_error().err().unwrap());
             }
 
-            let inner =
-                ContextInner { display: self.clone(), config, raw: EglContext(context), api };
+            let inner = ContextInner {
+                display: self.clone(),
+                config,
+                raw: EglContext(context),
+                api,
+                owns_raw: true,
+            };
             Ok(NotCurrentContext::new(inner))
         }
     }
@@ -209,6 +214,84 @@ impl NotCurrentContext {
     fn new(inner: ContextInner) -> Self {
         Self { inner }
     }
+
+    /// Create a context that is known to be not current from a raw
+    /// `EGLContext`.
+    ///
+    /// # Safety
+    ///
+    /// The `raw` handle must be a valid `EGLContext` that was created for
+    /// the given `display` and `config`, and must not be current on any
+    /// thread. The handle must not be `EGL_NO_CONTEXT`.
+    ///
+    /// The returned context takes ownership of `raw`: it will be destroyed
+    /// with `eglDestroyContext` when dropped, so `raw` must not be used
+    /// (in particular, not destroyed) by the caller afterwards.
+    pub unsafe fn from_raw(
+        display: &Display,
+        config: &Config,
+        raw: *const std::ffi::c_void,
+    ) -> Self {
+        unsafe { Self::new(from_raw_inner(display, config, raw, true)) }
+    }
+
+    /// Create a context that is known to be not current from a raw
+    /// `EGLContext` without taking ownership of it.
+    ///
+    /// # Safety
+    ///
+    /// The `raw` handle must be a valid `EGLContext` that was created for
+    /// the given `display` and `config`, and must not be current on any
+    /// thread. The handle must not be `EGL_NO_CONTEXT`, and it must stay
+    /// valid for the entire lifetime of the returned context.
+    ///
+    /// Unlike [`Self::from_raw`], the returned context does not own `raw`:
+    /// dropping it will not call `eglDestroyContext`. The caller keeps
+    /// ownership and remains responsible for destroying `raw`.
+    pub unsafe fn from_raw_nonowning(
+        display: &Display,
+        config: &Config,
+        raw: *const std::ffi::c_void,
+    ) -> Self {
+        unsafe { Self::new(from_raw_inner(display, config, raw, false)) }
+    }
+
+    pub(crate) unsafe fn from_raw_with_ownership(
+        display: &Display,
+        config: &Config,
+        raw: *const std::ffi::c_void,
+        owns_raw: bool,
+    ) -> Self {
+        unsafe { Self::new(from_raw_inner(display, config, raw, owns_raw)) }
+    }
+}
+
+/// Build a [`ContextInner`] from a raw `EGLContext` handle.
+///
+/// The bound Api is queried from the context itself, falling back to
+/// OpenGL ES when the query fails.
+///
+/// # Safety
+///
+/// Same requirements as [`NotCurrentContext::from_raw`].
+unsafe fn from_raw_inner(
+    display: &Display,
+    config: &Config,
+    raw: *const std::ffi::c_void,
+    owns_raw: bool,
+) -> ContextInner {
+    let mut inner = ContextInner {
+        display: display.clone(),
+        config: config.clone(),
+        raw: EglContext(raw),
+        api: egl::OPENGL_ES_API,
+        owns_raw,
+    };
+    inner.api = match inner.query_attribute(egl::CONTEXT_CLIENT_TYPE as EGLint) {
+        Some(api) if api as EGLenum == egl::OPENGL_API => egl::OPENGL_API,
+        _ => egl::OPENGL_ES_API,
+    };
+    inner
 }
 
 impl NotCurrentGlContext for NotCurrentContext {
@@ -281,6 +364,61 @@ impl Sealed for NotCurrentContext {}
 pub struct PossiblyCurrentContext {
     pub(crate) inner: ContextInner,
     _nosendsync: PhantomData<EGLContext>,
+}
+
+impl PossiblyCurrentContext {
+    /// Create a context that could be current on the calling thread from a
+    /// raw `EGLContext`.
+    ///
+    /// # Safety
+    ///
+    /// The `raw` handle must be a valid `EGLContext` that was created for
+    /// the given `display` and `config`. The handle must not be
+    /// `EGL_NO_CONTEXT`.
+    ///
+    /// The returned context takes ownership of `raw`: it will be destroyed
+    /// with `eglDestroyContext` when dropped, so `raw` must not be used
+    /// (in particular, not destroyed) by the caller afterwards.
+    pub unsafe fn from_raw(
+        display: &Display,
+        config: &Config,
+        raw: *const std::ffi::c_void,
+    ) -> Self {
+        unsafe { Self::from_raw_with_ownership(display, config, raw, true) }
+    }
+
+    /// Create a context that could be current on the calling thread from a
+    /// raw `EGLContext` without taking ownership of it.
+    ///
+    /// # Safety
+    ///
+    /// The `raw` handle must be a valid `EGLContext` that was created for
+    /// the given `display` and `config`. The handle must not be
+    /// `EGL_NO_CONTEXT`, and it must stay valid for the entire lifetime of
+    /// the returned context.
+    ///
+    /// Unlike [`Self::from_raw`], the returned context does not own `raw`:
+    /// dropping it will not call `eglDestroyContext`. The caller keeps
+    /// ownership and remains responsible for destroying `raw`.
+    pub unsafe fn from_raw_nonowning(
+        display: &Display,
+        config: &Config,
+        raw: *const std::ffi::c_void,
+    ) -> Self {
+        unsafe { Self::from_raw_with_ownership(display, config, raw, false) }
+    }
+
+    pub(crate) unsafe fn from_raw_with_ownership(
+        display: &Display,
+        config: &Config,
+        raw: *const std::ffi::c_void,
+        owns_raw: bool,
+    ) -> Self {
+        Self {
+            inner: unsafe { from_raw_inner(display, config, raw, owns_raw) },
+            _nosendsync: PhantomData,
+        }
+    }
 }
 
 impl PossiblyCurrentGlContext for PossiblyCurrentContext {
@@ -359,6 +497,12 @@ pub(crate) struct ContextInner {
     config: Config,
     raw: EglContext,
     api: egl::types::EGLenum,
+    /// Whether dropping this context destroys the raw `EGLContext`.
+    ///
+    /// Set to `false` for contexts created with
+    /// [`NotCurrentContext::from_raw_nonowning`] and
+    /// [`PossiblyCurrentContext::from_raw_nonowning`].
+    owns_raw: bool,
 }
 
 impl ContextInner {
@@ -471,8 +615,10 @@ impl ContextInner {
 
 impl Drop for ContextInner {
     fn drop(&mut self) {
-        unsafe {
-            self.display.inner.egl.DestroyContext(*self.display.inner.raw, *self.raw);
+        if self.owns_raw {
+            unsafe {
+                self.display.inner.egl.DestroyContext(*self.display.inner.raw, *self.raw);
+            }
         }
     }
 }

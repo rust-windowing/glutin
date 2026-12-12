@@ -88,6 +88,73 @@ impl NotCurrentContext {
     fn new(inner: ContextInner) -> Self {
         Self { inner, _nosync: PhantomData }
     }
+
+    /// Create a context that is known to be not current on the current
+    /// thread from a raw `NSOpenGLContext` pointer.
+    ///
+    /// # Safety
+    ///
+    /// The `raw` handle must be a valid `NSOpenGLContext` pointer that
+    /// was created for the given `display` and `config`, and must not be
+    /// current on any thread. The handle must not be null.
+    ///
+    /// The returned context takes ownership of a `+1` retain count on
+    /// `raw` (as transferred by `Retained::into_raw`): releasing its
+    /// retain count when dropped may destroy the context, so that
+    /// retain count must not be released by the caller afterwards.
+    #[allow(deprecated)]
+    pub unsafe fn from_raw(
+        display: &Display,
+        config: &Config,
+        raw: *const std::ffi::c_void,
+    ) -> Self {
+        assert!(!raw.is_null(), "raw NSOpenGLContext must not be null");
+        let raw = unsafe { Retained::from_raw(raw.cast_mut().cast::<NSOpenGLContext>()) }
+            .expect("raw NSOpenGLContext must not be null");
+        Self::new(ContextInner { display: display.clone(), config: config.clone(), raw })
+    }
+
+    /// Create a context that is known to be not current on the current
+    /// thread from a raw `NSOpenGLContext` pointer without taking
+    /// ownership of it.
+    ///
+    /// # Safety
+    ///
+    /// The `raw` handle must be a valid `NSOpenGLContext` pointer that
+    /// was created for the given `display` and `config`, and must not be
+    /// current on any thread. The handle must not be null, and it must
+    /// stay valid for the entire lifetime of the returned context.
+    ///
+    /// Unlike [`Self::from_raw`], the returned context retains `raw` for
+    /// itself and releases only that retain count when dropped, so
+    /// dropping it does not destroy the context while the caller keeps
+    /// its own retain count alive.
+    #[allow(deprecated)]
+    pub unsafe fn from_raw_nonowning(
+        display: &Display,
+        config: &Config,
+        raw_p: *const std::ffi::c_void,
+    ) -> Self {
+        assert!(!raw_p.is_null(), "raw NSOpenGLContext must not be null");
+        #[allow(deprecated)]
+        let raw = unsafe { Retained::retain(raw_p.cast_mut().cast::<NSOpenGLContext>()) }
+            .expect("raw NSOpenGLContext must not be null");
+        Self::new(ContextInner { display: display.clone(), config: config.clone(), raw })
+    }
+
+    #[allow(deprecated)]
+    pub(crate) unsafe fn from_raw_with_ownership(
+        display: &Display,
+        config: &Config,
+        raw: *const std::ffi::c_void,
+        owns_raw: bool,
+    ) -> Self {
+        if owns_raw {
+            unsafe { Self::from_raw(display, config, raw) }
+        } else {
+            unsafe { Self::from_raw_nonowning(display, config, raw) }
+        }
+    }
 }
 
 impl NotCurrentGlContext for NotCurrentContext {
@@ -161,6 +228,66 @@ pub struct PossiblyCurrentContext {
     pub(crate) inner: ContextInner,
     // The context could be current only on the one thread.
     _nosendsync: PhantomData<*mut ()>,
+}
+
+impl PossiblyCurrentContext {
+    /// Create a context that could be current on the current thread from
+    /// a raw `NSOpenGLContext` pointer.
+    ///
+    /// # Safety
+    ///
+    /// The `raw` handle must be a valid `NSOpenGLContext` pointer that
+    /// was created for the given `display` and `config`. The handle must
+    /// not be null.
+    ///
+    /// The returned context takes ownership of a `+1` retain count on
+    /// `raw` (as transferred by `Retained::into_raw`): releasing its
+    /// retain count when dropped may destroy the context, so that
+    /// retain count must not be released by the caller afterwards.
+    pub unsafe fn from_raw(
+        display: &Display,
+        config: &Config,
+        raw: *const std::ffi::c_void,
+    ) -> Self {
+        unsafe { Self::from_raw_with_ownership(display, config, raw, true) }
+    }
+
+    /// Create a context that could be current on the current thread from
+    /// a raw `NSOpenGLContext` pointer without taking ownership of it.
+    ///
+    /// # Safety
+    ///
+    /// The `raw` handle must be a valid `NSOpenGLContext` pointer that
+    /// was created for the given `display` and `config`. The handle must
+    /// not be null, and it must stay valid for the entire lifetime of the
+    /// returned context.
+    ///
+    /// Unlike [`Self::from_raw`], the returned context retains `raw` for
+    /// itself and releases only that retain count when dropped, so
+    /// dropping it does not destroy the context while the caller keeps
+    /// its own retain count alive.
+    pub unsafe fn from_raw_nonowning(
+        display: &Display,
+        config: &Config,
+        raw: *const std::ffi::c_void,
+    ) -> Self {
+        unsafe { Self::from_raw_with_ownership(display, config, raw, false) }
+    }
+
+    pub(crate) unsafe fn from_raw_with_ownership(
+        display: &Display,
+        config: &Config,
+        raw: *const std::ffi::c_void,
+        owns_raw: bool,
+    ) -> Self {
+        Self {
+            inner: unsafe {
+                NotCurrentContext::from_raw_with_ownership(display, config, raw, owns_raw)
+            }
+            .inner,
+            _nosendsync: PhantomData,
+        }
+    }
 }
 
 impl PossiblyCurrentGlContext for PossiblyCurrentContext {
