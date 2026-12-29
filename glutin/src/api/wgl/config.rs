@@ -36,15 +36,36 @@ impl Display {
             Some(RawWindowHandle::Win32(window_handle)) => window_handle.hwnd.get() as _,
             _ => std::ptr::null_mut(),
         };
-        let hdc = unsafe { gdi::GetDC(hwnd) };
 
-        match self.inner.wgl_extra {
+        if self.inner.wgl_extra.is_none()
+            && (template.num_samples.is_some()
+                || template.float_pixels
+                || template.transparency
+                || !ConfigSurfaceTypes::WINDOW.contains(template.config_surface_types)
+                || template.api.is_some_and(|api| !Api::OPENGL.contains(api)))
+        {
+            return Err(ErrorKind::NotSupported(
+                "the WGL config template requires extension-based pixel format selection",
+            )
+            .into());
+        }
+
+        let hdc = unsafe { gdi::GetDC(hwnd) };
+        if hdc.is_null() {
+            return Err(IoError::last_os_error().into());
+        }
+
+        let result = match self.inner.wgl_extra {
             // Check that particular function was loaded.
             Some(wgl_extra) if wgl_extra.ChoosePixelFormatARB.is_loaded() => {
                 self.find_configs_arb(template, hdc)
             },
             _ => self.find_normal_configs(template, hdc),
+        };
+        if result.is_err() {
+            unsafe { gdi::ReleaseDC(hwnd, hdc) };
         }
+        result
     }
 
     fn find_normal_configs(
@@ -138,6 +159,11 @@ impl Display {
             let descriptor = descriptor.assume_init();
 
             if descriptor.iPixelType != gl::PFD_TYPE_RGBA {
+                return Err(ErrorKind::BadConfig.into());
+            }
+            if self.inner.wgl_extra.is_none()
+                && !matches_basic_window_format(&descriptor, &template, [r_size, g_size, b_size])
+            {
                 return Err(ErrorKind::BadConfig.into());
             }
 
@@ -282,6 +308,36 @@ impl Display {
     }
 }
 
+// ChoosePixelFormat can return an approximation. Reject it if it does not
+// provide the required capabilities instead of silently changing rendering.
+fn matches_basic_window_format(
+    descriptor: &PIXELFORMATDESCRIPTOR,
+    template: &ConfigTemplate,
+    [red, green, blue]: [u8; 3],
+) -> bool {
+    let flags = descriptor.dwFlags;
+    let required = gl::PFD_DRAW_TO_WINDOW | gl::PFD_SUPPORT_OPENGL;
+    let acceleration_matches = match template.hardware_accelerated {
+        // An ICD supplies the format when PFD_GENERIC_FORMAT is absent. An
+        // accelerated generic format is not full ICD acceleration.
+        Some(true) => flags & gl::PFD_GENERIC_FORMAT == 0,
+        Some(false) => {
+            flags & (gl::PFD_GENERIC_FORMAT | gl::PFD_GENERIC_ACCELERATED) == gl::PFD_GENERIC_FORMAT
+        },
+        None => true,
+    };
+    flags & required == required
+        && (flags & gl::PFD_DOUBLEBUFFER == 0) == template.single_buffering
+        && acceleration_matches
+        && template.stereoscopy.is_none_or(|stereo| stereo == (flags & gl::PFD_STEREO != 0))
+        && descriptor.cRedBits >= red
+        && descriptor.cGreenBits >= green
+        && descriptor.cBlueBits >= blue
+        && descriptor.cAlphaBits >= template.alpha_size
+        && descriptor.cDepthBits >= template.depth_size
+        && descriptor.cStencilBits >= template.stencil_size
+}
+
 /// A wrapper around `PIXELFORMAT`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Config {
@@ -295,20 +351,31 @@ impl Config {
     ///
     /// The `raw_window_handle` should point to a valid value.
     pub unsafe fn apply_on_native_window(&self, raw_window_handle: &RawWindowHandle) -> Result<()> {
-        let hdc = match raw_window_handle {
-            RawWindowHandle::Win32(window) => unsafe { gdi::GetDC(window.hwnd.get() as _) },
+        let hwnd = match raw_window_handle {
+            RawWindowHandle::Win32(window) => window.hwnd.get() as _,
             _ => return Err(ErrorKind::BadNativeWindow.into()),
         };
+        let hdc = unsafe { gdi::GetDC(hwnd) };
+        if hdc.is_null() {
+            return Err(IoError::last_os_error().into());
+        }
 
         let descriptor =
             self.inner.descriptor.as_ref().map(|desc| desc as _).unwrap_or(std::ptr::null());
 
         unsafe {
-            if gl::SetPixelFormat(hdc, self.inner.pixel_format_index, descriptor) == 0 {
+            // WGL permits setting the pixel format only once per window.
+            let result = if self.inner.display.inner.wgl_extra.is_none()
+                && gl::GetPixelFormat(hdc) == self.inner.pixel_format_index
+            {
+                Ok(())
+            } else if gl::SetPixelFormat(hdc, self.inner.pixel_format_index, descriptor) == 0 {
                 Err(IoError::last_os_error().into())
             } else {
                 Ok(())
-            }
+            };
+            gdi::ReleaseDC(hwnd, hdc);
+            result
         }
     }
 
@@ -432,7 +499,8 @@ impl GlConfig for Config {
 
     fn hardware_accelerated(&self) -> bool {
         if let Some(descriptor) = self.inner.descriptor.as_ref() {
-            descriptor.dwFlags & gl::PFD_GENERIC_ACCELERATED != 0
+            descriptor.dwFlags & gl::PFD_GENERIC_FORMAT == 0
+                || descriptor.dwFlags & gl::PFD_GENERIC_ACCELERATED != 0
         } else {
             unsafe {
                 self.raw_attribute(wgl_extra::ACCELERATION_ARB as c_int)
@@ -566,5 +634,73 @@ pub(crate) fn choose_dummy_pixel_format(hdc: HDC) -> Result<(i32, PIXELFORMATDES
         }
 
         Ok((pixel_format_index, descriptor))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::ConfigTemplateBuilder;
+
+    #[test]
+    fn legacy_format_must_meet_the_window_requirements() {
+        let template =
+            ConfigTemplateBuilder::new().with_depth_size(16).with_stencil_size(0).build();
+        let descriptor = PIXELFORMATDESCRIPTOR {
+            dwFlags: gl::PFD_DRAW_TO_WINDOW | gl::PFD_SUPPORT_OPENGL | gl::PFD_DOUBLEBUFFER,
+            cRedBits: 8,
+            cGreenBits: 8,
+            cBlueBits: 8,
+            cAlphaBits: 8,
+            cDepthBits: 24,
+            ..Default::default()
+        };
+        assert!(matches_basic_window_format(&descriptor, &template, [8; 3]));
+
+        let single = PIXELFORMATDESCRIPTOR {
+            dwFlags: descriptor.dwFlags & !gl::PFD_DOUBLEBUFFER,
+            ..descriptor
+        };
+        assert!(!matches_basic_window_format(&single, &template, [8; 3]));
+        let no_alpha = PIXELFORMATDESCRIPTOR { cAlphaBits: 0, ..descriptor };
+        assert!(!matches_basic_window_format(&no_alpha, &template, [8; 3]));
+        let shallow = PIXELFORMATDESCRIPTOR { cDepthBits: 8, ..descriptor };
+        assert!(!matches_basic_window_format(&shallow, &template, [8; 3]));
+
+        let single_template = ConfigTemplateBuilder::new()
+            .with_depth_size(16)
+            .with_stencil_size(0)
+            .with_single_buffering(true)
+            .build();
+        assert!(matches_basic_window_format(&single, &single_template, [8; 3]));
+        assert!(!matches_basic_window_format(&descriptor, &single_template, [8; 3]));
+    }
+
+    #[test]
+    fn legacy_format_must_meet_an_explicit_acceleration_request() {
+        let mut template = ConfigTemplateBuilder::new()
+            .with_buffer_type(ColorBufferType::Rgb { r_size: 0, g_size: 0, b_size: 0 })
+            .with_alpha_size(0)
+            .with_depth_size(0)
+            .with_stencil_size(0)
+            .prefer_hardware_accelerated(Some(true))
+            .build();
+        let driver = PIXELFORMATDESCRIPTOR {
+            dwFlags: gl::PFD_DRAW_TO_WINDOW | gl::PFD_SUPPORT_OPENGL | gl::PFD_DOUBLEBUFFER,
+            ..Default::default()
+        };
+        let software =
+            PIXELFORMATDESCRIPTOR { dwFlags: driver.dwFlags | gl::PFD_GENERIC_FORMAT, ..driver };
+        let partial = PIXELFORMATDESCRIPTOR {
+            dwFlags: software.dwFlags | gl::PFD_GENERIC_ACCELERATED,
+            ..software
+        };
+        assert!(matches_basic_window_format(&driver, &template, [0; 3]));
+        assert!(!matches_basic_window_format(&software, &template, [0; 3]));
+        assert!(!matches_basic_window_format(&partial, &template, [0; 3]));
+        template.hardware_accelerated = Some(false);
+        assert!(matches_basic_window_format(&software, &template, [0; 3]));
+        assert!(!matches_basic_window_format(&driver, &template, [0; 3]));
+        assert!(!matches_basic_window_format(&partial, &template, [0; 3]));
     }
 }

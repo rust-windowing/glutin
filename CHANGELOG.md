@@ -1,5 +1,8 @@
 # Unreleased
 
+- Added an opt-in WGL initialization path for windowed OpenGL applications that
+  can use the driver-selected compatibility context. Swap interval discovery
+  works once the context is current.
 - **Breaking:** Added `make_current_surfaceless(self)` for `{Possibly,Not}CurrentGlContext`.
 - **Breaking:** CGL (macOS) no longer requests an `NSOpenGLProfile` unless `Api::OPENGL` was
   requested via `ConfigTemplateBuilder::with_api`.

@@ -51,6 +51,8 @@ compile_error!("Please select at least one api backend");
 pub struct DisplayBuilder {
     preference: ApiPreference,
     window_attributes: Option<WindowAttributes>,
+    #[cfg(wgl_backend)]
+    skip_wgl_bootstrap: bool,
 }
 
 impl DisplayBuilder {
@@ -73,6 +75,23 @@ impl DisplayBuilder {
         self
     }
 
+    /// Skip the temporary WGL window and context used to discover extensions.
+    ///
+    /// WGL then uses the native pixel format chooser on the rendering window
+    /// and lets the driver choose the OpenGL compatibility context. Use this
+    /// when the application can check the context's GL version after making
+    /// it current and can work with a basic window pixel format. Core
+    /// profiles, OpenGL ES, multisampling and floating-point pixel formats
+    /// require the default WGL bootstrap.
+    ///
+    /// This does not change the selected platform API. In particular,
+    /// an EGL display still uses its normal initialization.
+    #[cfg(wgl_backend)]
+    pub fn without_wgl_bootstrap(mut self) -> Self {
+        self.skip_wgl_bootstrap = true;
+        self
+    }
+
     /// Initialize the OpenGL platform and create a compatible window to use
     /// with it when the [`WindowAttributes`] was passed with
     /// [`Self::with_window_attributes()`]. It's optional, since on some
@@ -85,7 +104,8 @@ impl DisplayBuilder {
     ///
     /// **WGL:** - [`WindowAttributes`] **must** be passed in
     /// [`Self::with_window_attributes()`] if modern OpenGL(ES) is desired,
-    /// otherwise only builtin functions like `glClear` will be available.
+    /// otherwise WGL extension-based configuration and context creation will
+    /// be unavailable.
     #[allow(clippy::type_complexity)]
     pub fn build<Picker>(
         mut self,
@@ -112,7 +132,12 @@ impl DisplayBuilder {
         #[cfg(not(wgl_backend))]
         let raw_window_handle = None;
 
-        let gl_display = create_display(event_loop, self.preference, raw_window_handle)?;
+        #[cfg(wgl_backend)]
+        let bootstrap_window = raw_window_handle.filter(|_| !self.skip_wgl_bootstrap);
+        #[cfg(not(wgl_backend))]
+        let bootstrap_window = raw_window_handle;
+
+        let gl_display = create_display(event_loop, self.preference, bootstrap_window)?;
 
         // XXX the native window must be passed to config picker when WGL is
         // used otherwise very limited OpenGL features will be

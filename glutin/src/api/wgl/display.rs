@@ -38,8 +38,9 @@ impl Display {
     /// Create WGL display.
     ///
     /// The `native_window` is used to perform extension loading. If it's not
-    /// passed the OpenGL will be limited to what it can do, though, basic
-    /// operations could still be performed.
+    /// passed, WGL uses its native window pixel format chooser and lets the
+    /// driver choose the OpenGL compatibility context. Swap control can still
+    /// be discovered once a context is current.
     ///
     /// You can alter OpenGL DLL name by setting `GLUTIN_WGL_OPENGL_DLL`
     /// environment variable. The default one is `opengl32.dll`.
