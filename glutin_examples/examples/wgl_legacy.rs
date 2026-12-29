@@ -119,7 +119,8 @@ mod wgl_probe {
                 assert_eq!(error.error_kind(), glutin::error::ErrorKind::BadCurrentSurface);
             }
             println!(
-                "legacy={} configured_us={} current_us={} first_swap_us={} swap_control={swap_control} rgba={rgba:?} renderer={hardware}",
+                "legacy={} configured_us={} current_us={} first_swap_us={} \
+                 swap_control={swap_control} rgba={rgba:?} renderer={hardware}",
                 self.legacy,
                 configured.as_micros(),
                 current.as_micros(),

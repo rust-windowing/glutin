@@ -241,8 +241,9 @@ impl<T: SurfaceTypeTrait> GlSurface<T> for Surface<T> {
                         swap_interval(extra, interval)
                     },
                     None => {
-                        // The extension pointers belong to the current context's driver.
-                        // Query them locally so initializing another display never reuses them.
+                        // The extension pointers belong to the current
+                        // context's driver. Query them locally so initializing
+                        // another display never reuses them.
                         if !context.is_current() || unsafe { gl::wglGetCurrentDC() } != hdc {
                             return Err(ErrorKind::BadCurrentSurface.into());
                         }
