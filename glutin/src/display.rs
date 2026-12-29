@@ -452,8 +452,9 @@ pub enum DisplayApiPreference {
     /// default. EGL usually not present there so you'd have to account for that
     /// and create the window beforehand.
     ///
-    /// When raw window handle isn't provided the display will lack extensions
-    /// support and most features will be lacking.
+    /// Passing `None` skips extension discovery at display creation. Use plain
+    /// window pixel formats and let the driver choose the OpenGL compatibility
+    /// context. Swap control can still be discovered once a context is current.
     #[cfg(wgl_backend)]
     Wgl(Option<raw_window_handle::RawWindowHandle>),
 

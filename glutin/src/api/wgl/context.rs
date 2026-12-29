@@ -32,13 +32,43 @@ impl Display {
         config: &Config,
         context_attributes: &ContextAttributes,
     ) -> Result<NotCurrentContext> {
+        if self.inner.wgl_extra.is_none() {
+            let legacy_api = match context_attributes.api {
+                None | Some(ContextApi::OpenGl(None)) => true,
+                Some(ContextApi::OpenGl(Some(version))) => version <= Version::new(1, 1),
+                _ => false,
+            };
+            // NoError is a best-effort optimization. Without the extension,
+            // it falls back to an ordinary context.
+            if !legacy_api
+                || context_attributes.profile == Some(GlProfile::Core)
+                || context_attributes.debug
+                || !matches!(
+                    context_attributes.robustness,
+                    Robustness::NotRobust | Robustness::NoError
+                )
+                || context_attributes.release_behavior != ReleaseBehavior::Flush
+            {
+                return Err(ErrorKind::NotSupported(
+                    "the WGL context attributes require extension-based context creation",
+                )
+                .into());
+            }
+        }
+
         let hdc = match context_attributes.raw_window_handle.as_ref() {
             handle @ Some(RawWindowHandle::Win32(window)) => unsafe {
-                let _ = config.apply_on_native_window(handle.unwrap());
+                let result = config.apply_on_native_window(handle.unwrap());
+                if self.inner.wgl_extra.is_none() {
+                    result?;
+                }
                 gdi::GetDC(window.hwnd.get() as _)
             },
             _ => config.inner.hdc,
         };
+        if hdc.is_null() {
+            return Err(IoError::last_os_error().into());
+        }
 
         let share_ctx = match context_attributes.shared_context {
             Some(RawContext::Wgl(share)) => share,

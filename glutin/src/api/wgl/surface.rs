@@ -1,11 +1,13 @@
 //! A wrapper around `HWND` used for GL operations.
 
+use std::ffi::CStr;
 use std::io::Error as IoError;
 use std::marker::PhantomData;
 use std::num::NonZeroU32;
 use std::os::raw::c_int;
-use std::{fmt, mem};
+use std::{fmt, mem, ptr};
 
+use glutin_wgl_sys::wgl;
 use glutin_wgl_sys::wgl::types::GLenum;
 use glutin_wgl_sys::wgl_extra::types::HPBUFFEREXT;
 use glutin_wgl_sys::wgl_extra::{self};
@@ -93,7 +95,10 @@ impl Display {
     ) -> Result<Surface<WindowSurface>> {
         let hwnd = match surface_attributes.raw_window_handle.as_ref().unwrap() {
             handle @ RawWindowHandle::Win32(window_handle) => {
-                let _ = unsafe { config.apply_on_native_window(handle) };
+                let result = unsafe { config.apply_on_native_window(handle) };
+                if self.inner.wgl_extra.is_none() {
+                    result?;
+                }
                 window_handle.hwnd.get() as HWND
             },
             _ => {
@@ -104,6 +109,9 @@ impl Display {
         };
 
         let hdc = unsafe { gdi::GetDC(hwnd) };
+        if hdc.is_null() {
+            return Err(IoError::last_os_error().into());
+        }
 
         let surface = Surface {
             display: self.clone(),
@@ -215,25 +223,53 @@ impl<T: SurfaceTypeTrait> GlSurface<T> for Surface<T> {
         }
     }
 
-    fn set_swap_interval(&self, _context: &Self::Context, interval: SwapInterval) -> Result<()> {
+    fn set_swap_interval(&self, context: &Self::Context, interval: SwapInterval) -> Result<()> {
         match self.raw {
-            WglSurface::Window(..) => {
-                let extra = self
-                    .display
-                    .inner
-                    .wgl_extra
-                    .filter(|_| self.display.inner.features.contains(DisplayFeatures::SWAP_CONTROL))
-                    .ok_or(ErrorKind::NotSupported("swap control extensions are not supported"))?;
-
+            WglSurface::Window(_, hdc) => {
                 let interval = match interval {
                     SwapInterval::DontWait => 0,
-                    SwapInterval::Wait(n) => n.get(),
+                    SwapInterval::Wait(n) => {
+                        c_int::try_from(n.get()).map_err(|_| ErrorKind::BadParameter)?
+                    },
                 };
 
-                if unsafe { extra.SwapIntervalEXT(interval as _) } == 0 {
-                    Err(IoError::last_os_error().into())
-                } else {
-                    Ok(())
+                match self.display.inner.wgl_extra {
+                    Some(extra)
+                        if self.display.inner.features.contains(DisplayFeatures::SWAP_CONTROL)
+                            && extra.SwapIntervalEXT.is_loaded() =>
+                    {
+                        swap_interval(extra, interval)
+                    },
+                    None => {
+                        // The extension pointers belong to the current
+                        // context's driver. Query them locally so initializing
+                        // another display never reuses them.
+                        if !context.is_current() || unsafe { gl::wglGetCurrentDC() } != hdc {
+                            return Err(ErrorKind::BadCurrentSurface.into());
+                        }
+                        let functions = wgl_extra::Wgl::load_with(|name| {
+                            let name = match name {
+                                "wglGetExtensionsStringARB" => c"wglGetExtensionsStringARB",
+                                "wglGetExtensionsStringEXT" => c"wglGetExtensionsStringEXT",
+                                "wglSwapIntervalEXT" => c"wglSwapIntervalEXT",
+                                _ => return ptr::null(),
+                            };
+                            let address = unsafe { wgl::GetProcAddress(name.as_ptr()) };
+                            match address as usize {
+                                0..=3 | usize::MAX => ptr::null(),
+                                _ => address.cast(),
+                            }
+                        });
+                        if swap_control_advertised(&functions, hdc)
+                            && functions.SwapIntervalEXT.is_loaded()
+                        {
+                            swap_interval(&functions, interval)
+                        } else {
+                            Err(ErrorKind::NotSupported("WGL_EXT_swap_control is unavailable")
+                                .into())
+                        }
+                    },
+                    _ => Err(ErrorKind::NotSupported("WGL_EXT_swap_control is unavailable").into()),
                 }
             },
             _ => Err(ErrorKind::NotSupported("swap control not supported for surface").into()),
@@ -255,6 +291,35 @@ impl<T: SurfaceTypeTrait> GlSurface<T> for Surface<T> {
     fn resize(&self, _context: &Self::Context, _width: NonZeroU32, _height: NonZeroU32) {
         // This isn't supported with WGL.
     }
+}
+
+fn swap_interval(functions: &wgl_extra::Wgl, interval: c_int) -> Result<()> {
+    if unsafe { functions.SwapIntervalEXT(interval) } == 0 {
+        Err(IoError::last_os_error().into())
+    } else {
+        Ok(())
+    }
+}
+
+fn swap_control_advertised(functions: &wgl_extra::Wgl, hdc: HDC) -> bool {
+    let extensions = unsafe {
+        let arb = if functions.GetExtensionsStringARB.is_loaded() {
+            functions.GetExtensionsStringARB(hdc as _)
+        } else {
+            ptr::null()
+        };
+        if arb.is_null() && functions.GetExtensionsStringEXT.is_loaded() {
+            functions.GetExtensionsStringEXT()
+        } else {
+            arb
+        }
+    };
+    // The driver owns the string. Inspect it while its context is current.
+    !extensions.is_null()
+        && unsafe { CStr::from_ptr(extensions) }
+            .to_bytes()
+            .split(|&byte| byte == b' ')
+            .any(|extension| extension == b"WGL_EXT_swap_control")
 }
 
 impl<T: SurfaceTypeTrait> fmt::Debug for Surface<T> {
